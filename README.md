@@ -1,85 +1,93 @@
 <p align="center"><img src="res/nexus.png" width="96" height="96" alt=""></p>
 <h1 align="center">Nexus</h1>
-<p align="center">O tastatură, un mouse și sunetul, pentru mai multe PC-uri din rețea, de la Windows XP la Windows 11.</p>
+<p align="center">One keyboard, one mouse and the sound, for several PCs on your network, from Windows XP to Windows 11.</p>
 
-Împingi cursorul peste marginea ecranului și el continuă pe celălalt PC. Tastatura merge după el,
-clipboard-ul și fișierele copiate te urmează, iar sunetul PC-ului controlat se aude pe boxele
-PC-ului principal. Până la patru PC-uri controlate se aranjează prin tragere pe o hartă în jurul
-PC-ului principal, iar cursorul trece din unul în altul ca între monitoarele aceluiași PC.
+Push the pointer over the edge of the screen and it carries on on the other PC. The keyboard goes with it,
+copied text, pictures and files follow you, and the controlled PC's sound plays on the main PC's speakers.
+Up to four controlled PCs are arranged by dragging them on a map around the main PC, and the pointer moves
+from one to the next as it does between the monitors of one PC.
 
-> **Stare:** în lucru, versiunea 0.6: mouse, tastatură, clipboard (text și imagini), sunet, fișiere, update automat, descoperire în rețea și mai multe PC-uri pe o hartă, pe Windows (XP–11) și Linux (Wayland). Testată automat între Windows 11, XP, Kubuntu și Manjaro; planul și stadiul sunt în [SPEC.md](SPEC.md).
+> **Status:** in progress, version 0.7: mouse, keyboard, clipboard (text and pictures), sound, files, automatic updates, network discovery and several PCs on a map, on Windows (XP–11) and Linux (Wayland). Tested automatically between Windows 11, XP, Kubuntu and Manjaro; the plan and its progress are in [SPEC.md](SPEC.md).
 
-## Ce e nou în 0.6
+## What's new in 0.7
 
-- **Iconiță nouă**, în stilul celorlalte aplicații Protagonist Labs; aceleași două romburi legate.
-- **Fereastră mai îngrijită:** bară de derulare proprie, subțire (Page Up/Down, Home, End merg și ele), sidebar și
-  footer mai mici, numele aplicației sus, bara de titlu în culoarea ferestrei pe Windows 11, fereastra se deschide
-  în ecran și la 150%.
-- **Buy me a pizza** în sidebar: opțional, ajută la semnarea codului.
-- **Pagină pe site:** [protagonistlabs.app/nexus](https://protagonistlabs.app/nexus/). Nexus își scrie și cardul
-  în folderul comun al aplicațiilor (`%APPDATA%\ProtagonistLabs\apps\nexus.json`), ca Launchpad să-l vadă.
+- **Files and the clipboard on their own connections.** Between two 0.7 PCs, input, files and the clipboard each
+  travel on their own connection, so a big copy or a copied picture no longer holds up the pointer. A PC with an
+  older Nexus still gets everything on one connection.
+- **Input no longer comes home from a PC that is still answering** (0.6.4), and the pointer lands where it crossed
+  (0.6.2).
 
-## Ce e nou în 0.5
+## What's new in 0.6
 
-- **Marginea nu mai trece la atingere.** Cursorul trebuie să împingă puțin în ea (Touch / Light / Normal / Firm pe
-  pagina Crossing), colțurile nu trec niciodată, iar imediat după sosire marginea ține o clipă. Butonul Close al
-  unei ferestre maximizate rămâne la îndemână.
-- **Monitoare de mărimi diferite:** o margine trece oriunde nu e alt monitor dincolo de ea, și cu DPI diferit pe
-  fiecare monitor (Windows 10+).
-- **Fără blocaje:** un buton „rămas apăsat” nu mai ține marginea închisă; o legătură căzută aduce inputul acasă în
-  ~2 s; un PC controlat blocat (lock screen, UAC) trimite inputul înapoi și îți spune de ce.
-- **Clipboard cu imagini** și text mare (până la 8 MB, respectiv 256 KB), inclusiv între Windows și Linux.
-- **Tray:** iconița arată unde e inputul; meniul are Send input across, Pause crossing, Wake, Open log folder și
-  About; notificări când inputul se întoarce singur. Opțional, marginile țin cât rulează un joc full-screen.
-- **Cursorul PC-ului nefolosit dispare** și revine la loc la ieșire, chiar și după un crash.
-- **Tasta de comutare se alege** (dublu-tap sau ținută), iar fiecare PC poate avea o tastă de salt direct.
-- **Wake-on-LAN** pentru PC-urile controlate adormite.
-- **Forward secrecy:** fiecare conexiune între două PC-uri 0.5 are și chei X25519 efemere, deci o parolă aflată mai
-  târziu nu deschide o sesiune înregistrată. Cu un PC 0.4 legătura merge în continuare (și update-ul automat).
-- **Log** în `%APPDATA%\ProtagonistLabs\Nexus\nexus.log` (Linux: `~/.config/nexus/nexus.log`) și `crash.log`; atașează-le la un
-  bug report. Pagina de setări are acum scroll.
+- **A new icon**, in the style of the other Protagonist Labs apps: the same two linked diamonds.
+- **A tidier window:** its own thin scroll bar (Page Up/Down, Home and End work too), a smaller sidebar and footer,
+  the app's name at the top, the title bar in the window's colour on Windows 11, and the window opens on screen at
+  150% too.
+- **Buy me a pizza** in the sidebar: optional, it helps pay for code signing.
+- **A page on the site:** [protagonistlabs.app/nexus](https://protagonistlabs.app/nexus/). Nexus also writes its card
+  to the apps' shared folder (`%APPDATA%\ProtagonistLabs\apps\nexus.json`), so Launchpad can see it.
 
-## Sisteme suportate
+## What's new in 0.5
 
-| Rol | Windows | Linux |
+- **The edge no longer gives at a touch.** The pointer has to push into it a little (Touch / Light / Normal / Firm
+  on the Crossing page), corners never cross, and right after arriving the edge holds for a moment. The Close button
+  of a maximised window stays within reach.
+- **Monitors of different sizes:** an edge crosses wherever there is no other monitor beyond it, and with a
+  different DPI on each monitor (Windows 10+).
+- **No getting stuck:** a button "stuck down" no longer keeps the edge closed; a dropped link brings input home in
+  about 2 s; a locked controlled PC (lock screen, UAC) sends input back and tells you why.
+- **Pictures and big text on the clipboard** (up to 8 MB and 256 KB), between Windows and Linux too.
+- **Tray:** the icon shows where input is; the menu has Send input across, Pause crossing, Wake, Open log folder and
+  About; notifications when input comes home on its own. Optionally, the edges hold while a full-screen game runs.
+- **The pointer of the PC not in use disappears**, and comes back on exit, even after a crash.
+- **The switch key can be chosen** (double tap or hold), and each PC can have a key that goes straight to it.
+- **Wake-on-LAN** for controlled PCs that are asleep.
+- **Forward secrecy:** every connection between two 0.5 PCs also has ephemeral X25519 keys, so a password learnt
+  later does not open a recorded session. With a 0.4 PC the link still works (and so does the automatic update).
+- **A log** in `%APPDATA%\ProtagonistLabs\Nexus\nexus.log` (Linux: `~/.config/nexus/nexus.log`) and `crash.log`;
+  attach them to a bug report. The settings page now scrolls.
+
+## Supported systems
+
+| Role | Windows | Linux |
 |---|---|---|
-| PC principal (are tastatura și mouse-ul) | 7, 8, 10, 11 (XP merge și el) | KDE Plasma 6.1+ / GNOME 45+ pe Wayland |
-| PC controlat | XP SP3, Vista, 7, 8, 10, 11 | idem |
+| Main PC (has the keyboard and mouse) | 7, 8, 10, 11 (XP works too) | KDE Plasma 6.1+ / GNOME 45+ on Wayland |
+| Controlled PC | XP SP3, Vista, 7, 8, 10, 11 | the same |
 
-Același `Nexus-Setup-<versiune>.exe` merge pe toate. Pe XP, sunetul se captează prin intrarea
-„Stereo Mix” / „What U Hear” a plăcii de sunet, dacă driverul o are.
+The same `Nexus-Setup-<version>.exe` works on all of them. On XP, sound is captured through the sound card's
+"Stereo Mix" / "What U Hear" input, if its driver has one.
 
 ## Linux
 
-Python 3.10+ cu PySide6, PyNaCl și jeepney, plus `libei` și `parec`/`pacat` (pachete de sistem):
+Python 3.10+ with PySide6, PyNaCl and jeepney, plus `libei` and `parec`/`pacat` (system packages):
 
 ```sh
 python3 -m venv ~/nexus-venv && ~/nexus-venv/bin/pip install PySide6-Essentials pynacl jeepney
 cd linux && ~/nexus-venv/bin/python -m nexus
 ```
 
-La prima pornire desktopul cere permisiunea de a controla tastatura și mouse-ul.
+On the first start the desktop asks for permission to control the keyboard and mouse.
 
 ## Build (Windows)
 
-1. [WinLibs](https://winlibs.com) MinGW-w64 **i686**, cu runtime **msvcrt** (nu UCRT). Îl pui în
-   `%USERPROFILE%\tools\mingw32` sau setezi variabila `MINGW` spre acel folder.
+1. [WinLibs](https://winlibs.com) MinGW-w64 **i686**, with the **msvcrt** runtime (not UCRT). Put it in
+   `%USERPROFILE%\tools\mingw32` or point the `MINGW` variable at that folder.
 2. [NSIS 3](https://nsis.sourceforge.io).
-3. Python 3, folosit de verificarea importurilor.
-4. Rulezi `build.bat`. Rezultatul ajunge în `build\nexus.exe` și `build\Nexus-Setup-<versiune>.exe`.
+3. Python 3, used by the import check.
+4. Run `build.bat`. The result is `build\nexus.exe` and `build\Nexus-Setup-<version>.exe`.
 
-`build.bat` se oprește dacă exe-ul importă o funcție nevăzută pe XP; lista celor aprobate e
+`build.bat` stops if the exe imports a function Windows XP does not have; the approved list is
 `tools/xp_imports.txt`.
 
-## Mulțumiri
+## Thanks
 
-Aspectul (paleta „Vernier”, structura cu sidebar, module și footer) e preluat din
-[Beamer](https://github.com/kalkman-code/beamer) de Toby George Read Kalkman, GPL-3.0. Ideile de
-funcționalitate vin din Beamer și din Stardock Multiplicity. Din 0.5, modelul de presiune al marginii (rezistență,
-colțuri, grație), marginile pe monitoare decalate, detecția legăturii moarte, PC-ul blocat, ascunderea cursorului,
-limitele clipboardului și forward secrecy sunt porturi din Beamer; fiecare fișier portat o spune într-un comentariu. Fonturile sunt Hanken Grotesk și
-B612 Mono, sub licența SIL Open Font License (`res/fonts`).
+The look (the "Vernier" palette, the layout with sidebar, modules and footer) comes from
+[Beamer](https://github.com/kalkman-code/beamer) by Toby George Read Kalkman, GPL-3.0. The ideas for what it does
+come from Beamer and from Stardock Multiplicity. Since 0.5, the edge's pressure model (resistance, corners, grace),
+edges on offset monitors, dead-link detection, the locked PC, hiding the pointer, the clipboard limits and forward
+secrecy are ports from Beamer; each ported file says so in a comment. The fonts are Hanken Grotesk and B612 Mono,
+under the SIL Open Font License (`res/fonts`).
 
-## Licență
+## License
 
-GPL-3.0-or-later, vezi [LICENSE](LICENSE).
+GPL-3.0-or-later, see [LICENSE](LICENSE).

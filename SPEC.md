@@ -1,229 +1,229 @@
-# Nexus: KVM software (tastatură + mouse + sunet + clipboard + fișiere), XP → Win11
+# Nexus: software KVM (keyboard + mouse + sound + clipboard + files), XP → Win11
 
-Inspirat din Beamer (github.com/kalkman-code/beamer, GPL-3: preluăm ideile și design-ul, de aceea și Nexus e GPL-3) și din Stardock Multiplicity.
+Inspired by Beamer (github.com/kalkman-code/beamer, GPL-3: we take its ideas and design, which is why Nexus is GPL-3 too) and by Stardock Multiplicity.
 
-## Obiectiv
-Un PC **principal** (are tastatura și mouse-ul fizice, Win7–11) controlează unul sau mai multe PC-uri
-**controlate** (Windows XP SP3 până la 11), în rețeaua locală. Sunetul PC-ului controlat se aude pe
-boxele principalului.
+## Goal
+A **main** PC (it has the physical keyboard and mouse, Win7–11) controls one or more **controlled** PCs
+(Windows XP SP3 to 11) on the local network. The controlled PC's sound plays on the main PC's speakers.
 
-## Decizii
-| Ce | Alegere | De ce |
+## Decisions
+| What | Choice | Why |
 |---|---|---|
-| Limbaj | C / Win32, un singur `nexus.exe` pentru ambele roluri | Singura variantă care merge pe XP fără runtime instalat |
-| Compilator | MinGW-w64 **i686**, runtime **msvcrt** (nu UCRT), `_WIN32_WINNT=0x0501` | Binar 32-bit rulează pe XP 32-bit și pe Win11 64-bit |
-| Criptare | TweetNaCl (1 fișier C, domeniu public): `crypto_secretbox` (XSalsa20-Poly1305), `crypto_scalarmult` (X25519) | Fără OpenSSL; merge pe XP |
-| Cheie | parolă comună în `nexus.ini`; cheia de sesiune = SHA-512(parolă ‖ nonce_A ‖ nonce_B), iar din 0.5, între două PC-uri 0.5, amestecată cu un schimb X25519 efemer (forward secrecy) | Nonce-uri și chei efemere noi la fiecare conexiune; o parolă slabă rămâne totuși ghicibilă offline, deci recomandăm una lungă |
-| Log | `%APPDATA%\Nexus\nexus.log` (1 MB, apoi `nexus.log.1`) și `crash.log`; pe Linux în `~/.config/nexus` | Bug-urile de pe PC-uri la care nu stăm se pot diagnostica din log |
-| Config | `%APPDATA%\Nexus\nexus.ini` (`GetPrivateProfileString`) | Nativ, ușor de editat de mână; Program Files nu e scriibil |
-| Interfață | Fereastră Win32 desenată de mână, cu aspectul Beamer (paleta Vernier, Hanken Grotesk), și iconiță în tray | Qt-ul din Beamer nu rulează pe XP; un singur cod pentru XP, 7 și 10/11 |
-| Installer | NSIS 3, un singur `Nexus-Setup-x.y.z.exe` | NSIS suportă XP, Inno Setup 6 nu |
-| Repo | github.com/limburatorul/nexus, public, GPL-3.0 | Preluăm design-ul Beamer (GPL-3) |
-| Autoupdate | Principalul verifică GitHub Releases și instalează silențios; **controlatul primește update-ul de la principal**, prin legătura criptată | XP nu are TLS 1.2, deci nu poate vorbi direct cu GitHub |
+| Language | C / Win32, one `nexus.exe` for both roles | The only option that runs on XP with no runtime installed |
+| Compiler | MinGW-w64 **i686**, **msvcrt** runtime (not UCRT), `_WIN32_WINNT=0x0501` | A 32-bit binary runs on 32-bit XP and on 64-bit Win11 |
+| Encryption | TweetNaCl (one C file, public domain): `crypto_secretbox` (XSalsa20-Poly1305), `crypto_scalarmult` (X25519) | No OpenSSL; works on XP |
+| Key | a shared password in `nexus.ini`; session key = SHA-512(password ‖ nonce_A ‖ nonce_B), and since 0.5, between two 0.5 PCs, mixed with an ephemeral X25519 exchange (forward secrecy) | Fresh nonces and ephemeral keys on every connection; a weak password can still be guessed offline, so we recommend a long one |
+| Log | `%APPDATA%\ProtagonistLabs\Nexus\nexus.log` (1 MB, then `nexus.log.1`) and `crash.log`; on Linux in `~/.config/nexus` | Bugs on PCs nobody sits at can be diagnosed from the log |
+| Config | `%APPDATA%\ProtagonistLabs\Nexus\nexus.ini` (`GetPrivateProfileString`) | Native, easy to edit by hand; Program Files is not writable |
+| Interface | A hand-drawn Win32 window with Beamer's look (Vernier palette, Hanken Grotesk), and a tray icon | Beamer's Qt does not run on XP; one code base for XP, 7 and 10/11 |
+| Installer | NSIS 3, one `Nexus-Setup-x.y.z.exe` | NSIS supports XP, Inno Setup 6 does not |
+| Repo | github.com/limburatorul/nexus, public, GPL-3.0 | We take Beamer's design (GPL-3) |
+| Auto-update | The main PC checks GitHub Releases and installs silently; **a controlled PC gets the update from the main PC**, over the encrypted link | XP has no TLS 1.2, so it cannot talk to GitHub directly |
 
-## Cum funcționează
-**Principal (server):** cârlige `WH_MOUSE_LL` + `WH_KEYBOARD_LL` (există de la Win2000).
-- Cârligele rulează pe un fir propriu, ca un UI ocupat să nu blocheze inputul sistemului.
-- Cursorul împinge într-o margine care duce la un PC conectat (și niciun buton nu e apăsat) → modul „remote”: evenimentele locale
-  sunt înghițite, cursorul e parcat în centrul ecranului sub o fereastră invizibilă fără cursor (deci dispare),
-  iar deplasările (dx, dy) și tastele (virtual key + scancode + flaguri) pleacă pe rețea.
-- **Rezistență, colțuri, grație (0.5, port din Beamer `core/return_edge.py`):** marginea nu cedează la atingere.
-  Împingerea se măsoară din **Raw Input** (`RegisterRawInputDevices` cu `RIDEV_INPUTSINK`, există de la XP), fiindcă
-  hook-ul vede cursorul deja oprit de Windows la margine. Presiunea crește cu deplasarea spre exterior cât cursorul
-  stă lipit de margine, scade cu mișcarea înapoi și se stinge cu 300 px/s; la `resistance` px (Crossing: Touch 0,
-  Light 60, Normal 120 implicit, Firm 240; cheia `resistance` în `nexus.ini`) marginea cedează. Ultimii 8 px de la
-  fiecare capăt al unui perete nu trec niciodată (butonul Close al unei ferestre maximizate, Start). După sosirea
-  inputului, marginea ține 0,3 s sau până la 4 px de mișcare înapoi, ca să nu ricoșeze. Mișcările injectate de Nexus
-  poartă `dwExtraInfo = "NXUS"` și Raw Input le ignoră. Cu un pointer absolut (tabletă, Remote Desktop, mouse-ul
-  integrat al unei mașini virtuale) nu există împingere de măsurat, deci acolo marginea trece la atingere, ca înainte.
-  Același model rulează pe controlat, cu rezistența trimisă de principal în ENTER.
-- **Monitoare decalate (0.5):** o margine contează oriunde pe un monitor nu există alt monitor dincolo de ea
-  (nu dreptunghiul întregului desktop). Cu un 4K și un 1080p în dreapta lui, aliniate sus, partea din dreapta a
-  4K-ului de sub 1080p trece și ea. Poziția de-a lungul marginii se socotește pe toate porțiunile expuse ale acelei
-  laturi, iar sosirea cade pe monitorul al cărui perete e acolo, la cel puțin 10 px de colțuri.
-- **DPI mixt (0.5):** firul cârligelor și redarea pe controlat rulează *per-monitor DPI aware*
-  (`SetThreadDpiAwarenessContext`, încărcat dinamic, Windows 10 1607+), ca monitoarele, cursorul și `SendInput`
-  să fie toate în pixeli reali. Fereastra rămâne *system aware*. Pe XP–8 nu e nimic de făcut.
-- **Buton „lipit” (0.5):** la margine, dacă hook-ul crede că un buton e ținut, Windows e întrebat din nou
-  (`GetAsyncKeyState`), pentru că o eliberare peste secure desktop sau peste o fereastră elevată nu ajunge la hook.
-- **Pause crossing, full-screen hold (0.5):** din tray sau de pe Crossing, marginile se pot opri pentru sesiunea
-  curentă. Opțional (oprit implicit, `fullscreen_hold`), marginile țin cât o aplicație full-screen (joc) are focusul:
-  `SHQueryUserNotificationState` pe Vista+ (încărcat dinamic), iar pe XP fereastra din față acoperă exact monitorul.
-  Tastele de comutare merg în continuare.
-- Firul cârligelor rulează cu `THREAD_PRIORITY_HIGHEST` (Windows scoate fără zgomot un hook care întârzie peste
-  `LowLevelHooksTimeout`), procesul cu `ABOVE_NORMAL_PRIORITY_CLASS`, iar pe Windows 11 iese din power throttling
-  (`SetProcessInformation(ProcessPowerThrottling)`, încărcat dinamic, nu există pe XP–7).
-- Tastele ținute apăsate în momentul trecerii se eliberează local, nu pe celălalt PC.
-- Revenirea: o margine de pe PC-ul controlat care duce înapoi (acesta raportează când cursorul o depășește),
-  tasta de comutare sau, ca scăpare de urgență, **Ctrl+Alt+Pause**.
-- **Tasta de comutare (0.5):** implicit dublu-tap pe **Right Ctrl**; pe pagina Keyboard se alege altă tastă
-  (se apasă, Esc renunță; Enter și Space nu sunt permise) și stilul: dublu-tap sau **hold** (inputul stă pe PC-ul
-  folosit ultima dată cât tasta e ținută). Cheile `switch_key` (virtual key) și `switch_style` = `tap` | `hold`.
-- **Taste de salt (0.5):** fiecare PC controlat poate avea un chord (Ctrl, Alt sau Win + o tastă, cheile
-  `jump`…`jump4` = modificatori << 8 | virtual key) care duce inputul direct acolo, de oriunde ar fi. Un PC
-  adormit cu MAC cunoscut primește Wake-on-LAN.
-- **Mai multe PC-uri (0.3):** principalul se conectează la până la 4 PC-uri controlate, fiecare cu o celulă pe o
-  hartă 5 × 3 în jurul lui (pagina Crossing, cheile `peer`…`peer4` și `place`…`place4` = `x,y` în `nexus.ini`).
-  Inputul trece la PC-ul de dincolo de marginea atinsă; de pe un PC controlat merge mai departe la vecinul lui
-  (lanț), principalul fiind cel care rutează. Dublu-tap pe Right Ctrl duce la PC-ul folosit ultima dată.
-  Sunetul vine de la PC-ul folosit ultima dată.
-- Dacă legătura cade cât timp suntem în modul remote, controlul revine imediat local. **Din 0.5:** cât inputul e
-  dincolo, principalul trimite PING la 250 ms, iar un PC controlat 0.5 care are inputul trimite și el PING la
-  250 ms (așa, un transfer mare în celălalt sens nu-l face să pară mort). 2 s fără niciun cadru = legătură moartă:
-  inputul revine acasă imediat, cu o notificare, iar legătura se reface. Restul timpului rămâne PING la 1 s și 6 s.
-- **PC controlat blocat (0.5, port din Beamer `win_app/desktop_win.py`):** cât are inputul, controlatul verifică
-  la 250 ms desktopul de input (`OpenInputDesktop` + numele lui, „Default” când nu e blocat; pe XP ecranul de logon
-  e „Winlogon”). La două verificări la rând blocate (lock screen, UAC, Ctrl+Alt+Del) trimite `LOCKED 22`
-  (unui principal mai vechi: `LEAVE`), iar principalul aduce inputul acasă și arată „unlock it at that PC”.
-- **Cursorul PC-ului nefolosit (0.5):** pe un PC controlat conectat care nu are inputul, cursorul e ascuns în tot
-  sistemul (`SetSystemCursor` cu un cursor gol pentru fiecare `OCR_*`) și revine cu schema utilizatorului
-  (`SPI_SETCURSORS`) la ENTER, la deconectare, la ieșire, când se mișcă mouse-ul acelui PC, la un crash (din
-  handlerul de excepții) și, dacă tot a rămas ascuns, la următoarea pornire (cheia `pointer_hidden`). Opțiune pe
-  pagina Crossing a controlatului (`hide_pointer`, pornit implicit).
-- **Wake-on-LAN (0.5):** după fiecare conexiune principalul află MAC-ul controlatului cu `SendARP` (Linux:
-  `/proc/net/arp`), niciodată din textul lui `arp -a`, și îl ține în `mac`…`mac4`. Butonul „Wake” (Overview,
-  tray) și tastele de salt trimit pachetul magic (6 × FF + MAC × 16, UDP 9) la broadcast.
+## How it works
+**Main (server):** `WH_MOUSE_LL` + `WH_KEYBOARD_LL` hooks (there since Win2000).
+- The hooks run on their own thread, so a busy UI never holds up the system's input.
+- The pointer pushes into an edge that leads to a connected PC (with no button down) → "remote" mode: local events
+  are swallowed, the pointer is parked in the middle of the screen under an invisible window with no cursor (so it
+  disappears), and the moves (dx, dy) and keys (virtual key + scan code + flags) go out over the network.
+- **Resistance, corners, grace (0.5, port of Beamer's `core/return_edge.py`):** the edge does not give at a touch.
+  The push is measured from **Raw Input** (`RegisterRawInputDevices` with `RIDEV_INPUTSINK`, there since XP), because
+  the hook sees the pointer already stopped by Windows at the edge. Pressure grows with outward movement while the
+  pointer stays against the edge, shrinks with movement back and fades at 300 px/s; at `resistance` px (Crossing:
+  Touch 0, Light 60, Normal 120 by default, Firm 240; the `resistance` key in `nexus.ini`) the edge gives. The last
+  8 px at each end of a wall never cross (a maximised window's Close button, Start). After input arrives, the edge
+  holds for 0.3 s or until 4 px of movement back, so it does not bounce. Moves injected by Nexus carry
+  `dwExtraInfo = "NXUS"` and Raw Input ignores them. With an absolute pointer (a tablet, Remote Desktop, a virtual
+  machine's integrated mouse) there is no push to measure, so there the edge gives at a touch, as before. The same
+  model runs on the controlled PC, with the resistance the main PC sends in ENTER.
+- **Offset monitors (0.5):** an edge counts wherever on a monitor there is no other monitor beyond it (not the
+  rectangle of the whole desktop). With a 4K and a 1080p to its right, aligned at the top, the right side of the 4K
+  below the 1080p crosses too. The position along the edge is worked out over all the exposed parts of that side,
+  and the arrival lands on the monitor whose wall is there, at least 10 px from the corners.
+- **Mixed DPI (0.5):** the hooks' thread and replay on the controlled PC run *per-monitor DPI aware*
+  (`SetThreadDpiAwarenessContext`, loaded dynamically, Windows 10 1607+), so the monitors, the pointer and
+  `SendInput` are all in real pixels. The window stays *system aware*. On XP–8 there is nothing to do.
+- **"Stuck" button (0.5):** at the edge, if the hook believes a button is held, Windows is asked again
+  (`GetAsyncKeyState`), because a release over the secure desktop or over an elevated window never reaches the hook.
+- **Pause crossing, full-screen hold (0.5):** from the tray or the Crossing page, the edges can be turned off for the
+  current session. Optionally (off by default, `fullscreen_hold`), the edges hold while a full-screen app (a game) has
+  the focus: `SHQueryUserNotificationState` on Vista+ (loaded dynamically), and on XP the foreground window covers the
+  monitor exactly. The switch keys still work.
+- The hooks' thread runs at `THREAD_PRIORITY_HIGHEST` (Windows silently removes a hook that takes longer than
+  `LowLevelHooksTimeout`), the process at `ABOVE_NORMAL_PRIORITY_CLASS`, and on Windows 11 it opts out of power
+  throttling (`SetProcessInformation(ProcessPowerThrottling)`, loaded dynamically, not on XP–7).
+- Keys held down at the moment of crossing are released locally, not on the other PC.
+- Coming back: an edge on the controlled PC that leads back (it reports when the pointer passes it), the switch key
+  or, as an emergency way out, **Ctrl+Alt+Pause**.
+- **The switch key (0.5):** a double tap on **Right Ctrl** by default; the Keyboard page picks another key (press it,
+  Esc gives up; Enter and Space are not allowed) and the style: double tap or **hold** (input stays on the PC used
+  last while the key is held). The `switch_key` (virtual key) and `switch_style` = `tap` | `hold` keys.
+- **Jump keys (0.5):** each controlled PC can have a chord (Ctrl, Alt or Win + a key, the keys `jump`…`jump4` =
+  modifiers << 8 | virtual key) that takes input straight there, from wherever it is. A PC that is asleep, with a
+  known MAC, gets Wake-on-LAN.
+- **Several PCs (0.3):** the main PC connects to up to 4 controlled PCs, each with a cell on a 5 × 3 map around it
+  (the Crossing page, the keys `peer`…`peer4` and `place`…`place4` = `x,y` in `nexus.ini`). Input goes to the PC
+  beyond the edge it reached; from a controlled PC it goes on to that PC's neighbour (a chain), with the main PC doing
+  the routing. A double tap on Right Ctrl goes to the PC used last. Sound comes from the PC used last.
+- If the link drops while in remote mode, control comes back here at once. **Since 0.5:** while input is across, the
+  main PC sends PING every 250 ms, and a 0.5 controlled PC that has input sends PING every 250 ms too (so a big
+  transfer the other way never makes it look dead). 2 s with no frame at all = a dead link: input comes home at once,
+  with a notification, and the link is made again. The rest of the time it stays PING every 1 s and 6 s.
+- **Locked controlled PC (0.5, port of Beamer's `win_app/desktop_win.py`):** while it has input, the controlled PC
+  checks the input desktop every 250 ms (`OpenInputDesktop` + its name, "Default" when not locked; on XP the logon
+  screen is "Winlogon"). After two locked checks in a row (lock screen, UAC, Ctrl+Alt+Del) it sends `LOCKED 22` (to an
+  older main PC: `LEAVE`), and the main PC brings input home and shows "unlock it at that PC".
+- **The pointer of the PC not in use (0.5):** on a connected controlled PC that does not have input, the pointer is
+  hidden system-wide (`SetSystemCursor` with a blank cursor for each `OCR_*`) and comes back with the user's scheme
+  (`SPI_SETCURSORS`) on ENTER, on disconnecting, on exit, when that PC's own mouse moves, on a crash (from the
+  exception handler) and, if it still stayed hidden, on the next start (the `pointer_hidden` key). An option on the
+  controlled PC's Crossing page (`hide_pointer`, on by default).
+- **Wake-on-LAN (0.5):** after each connection the main PC learns the controlled PC's MAC with `SendARP` (Linux:
+  `/proc/net/arp`), never from the text of `arp -a`, and keeps it in `mac`…`mac4`. The "Wake" button (Overview,
+  tray) and the jump keys send the magic packet (6 × FF + MAC × 16, UDP 9) to the broadcast address.
 
-**Controlat (client):** `SendInput` absolut pentru mouse (poziția e urmărită local, accelerația se aplică o
-singură dată, pe principal) și pe virtual key pentru taste. Când cursorul e la marginea de întoarcere și
-mișcarea împinge mai departe printr-o margine din masca primită în ENTER, trimite LEAVE cu poziția de-a lungul
-marginii și marginea. La LEAVE sau la deconectare,
-eliberează toate tastele și butoanele ținute. Pe un ecran scalat la 150%, Windows poziționează inputul absolut
-pe o grilă de 1,5 px, deci precizia e ±1 px.
+**Controlled (client):** absolute `SendInput` for the mouse (the position is tracked locally, acceleration is applied
+once, on the main PC) and by virtual key for keys. When the pointer is at the return edge and the movement pushes on
+through an edge in the mask received in ENTER, it sends LEAVE with the position along the edge and the edge. On
+LEAVE or on disconnecting, it releases every key and button held. On a screen scaled to 150%, Windows places
+absolute input on a 1.5 px grid, so the precision is ±1 px.
 
-**Transport (implementat în `src/link.c`):** TCP pe portul 24800. Controlatul ascultă, principalul se conectează.
-- Handshake în clar, 30 de octeți în fiecare sens: `"NXUS"`, versiunea legăturii (1), rolul (0 principal,
-  1 controlat) și un nonce aleator de 24 de octeți.
-- Cheia: `SHA-512(cheie_parolă ‖ nonce_principal ‖ nonce_controlat)`; primii 32 de octeți sunt pentru
-  principal → controlat, următorii 32 pentru invers. `cheie_parolă` = SHA-512 iterat de 20.000 de ori peste
-  `"nexus1" ‖ parolă`; în `nexus.ini` se salvează doar această cheie, niciodată parola.
-- Cadre: `[lungime u32 LE][XSalsa20-Poly1305]`; nonce-ul e contorul de cadre al direcției și nu se trimite,
-  deci un cadru reluat sau reordonat nu se deschide.
-- Primul cadru în fiecare sens e `HELLO` cu numele PC-ului. Dacă nu se deschide, parolele diferă.
-- **Forward secrecy (0.5):** dacă ambele HELLO-uri spun Nexus ≥ 0.5, fiecare parte trimite apoi `KEX 21` cu o
-  cheie publică X25519 nouă, iar cheile devin `SHA-512(hash-ul de mai sus ‖ secret X25519 ‖ cheia publică a
-  principalului ‖ cheia publică a controlatului)`, cu contoarele de la 0. Cine află parola mai târziu nu mai poate
-  deschide o sesiune înregistrată. HELLO-urile sunt autentificate cu cheia parolei, deci un atacator fără parolă
-  nu poate forța varianta fără KEX. Cu un capăt 0.4 nu se trimite KEX și legătura merge ca înainte (deci și
-  update-ul automat spre un controlat 0.4). Overview arată „forward secret” sau „password key only”.
-- Mesaje: `HELLO 1`, `PING 2`/`PONG 3` (u32 ms, la fiecare secundă; 6 s de liniște = legătură căzută; vezi mai sus
-  pentru 250 ms / 2 s cât inputul e dincolo),
-  `ENTER 4` [direcție, păstrează-poziția, poziție u16, ieșiri, rezistență/4 (0.5)], `LEAVE 5` [are-poziție, poziție u16, margine],
-  (ieșiri = bit pe margine care duce la alt PC; un principal 0.2 trimite ENTER fără el, iar controlatul îi
-  răspunde atunci cu LEAVE fără margine, deci versiunile vechi se înțeleg cu cele noi),
-  `MOVE 6` [dx i16, dy i16], `BUTTON 7` [buton 1–5, apăsat], `WHEEL 8` [delta i16, orizontal], `KEY 9` [vk, scan, flaguri],
-  `CLIPBOARD 10` [text UTF-8], `AUDIO 11`, `AUDIO_STATE 12`, `FILE_BEGIN 13`–`FILE_END 16`, `UPDATE_BEGIN 17`–`UPDATE_END 19`,
-  `TEST 20`, iar din 0.5: `KEX 21`, `LOCKED 22`, `CLIP_BEGIN 23` [format u8][mărime u32], `CLIP_DATA 24`, `CLIP_END 25`.
-  Mesajele 21–25 pleacă doar spre un PC care a spus în HELLO că are ≥ 0.5; ENTER cu al șaptelea octet la fel.
-- **Conexiuni separate (0.7):** când ambele HELLO spun ≥ 0.7, principalul deschide pe același port încă două
-  conexiuni, fiecare cu handshake-ul ei complet. Primul mesaj al principalului pe fiecare e `CHANNEL 26` [tip u8]:
-  0 input (legătura de până acum), 1 fișiere, 2 clipboard. Fișierele (`FILE_*`) și clipboardul (`CLIPBOARD`,
-  `CLIP_*`) merg pe conexiunea lor, deci un fișier mare sau o poză nu mai țin pe loc mouse-ul și tastatura; restul
-  rămâne pe legătura de input. Cele două conexiuni nu au timeout (tac între copieri) și se închid odată cu legătura
-  de input. Controlatul acceptă fiecare conexiune pe firul ei; o legătură de input nouă o înlocuiește pe cea veche.
-  Dacă una nu se deschide, tipul ei merge pe legătura de input, ca înainte. Clipboardul se trimite pe un fir al lui;
-  un clipboard care ajunge la principal după ce inputul a trecut mai departe pleacă și spre PC-ul cu inputul.
+**Transport (implemented in `src/link.c`):** TCP on port 24800. The controlled PC listens, the main PC connects.
+- A handshake in the clear, 30 bytes each way: `"NXUS"`, the link version (1), the role (0 main, 1 controlled) and a
+  random 24-byte nonce.
+- The key: `SHA-512(password_key ‖ main_nonce ‖ controlled_nonce)`; the first 32 bytes are for main → controlled, the
+  next 32 for the other way. `password_key` = SHA-512 iterated 20,000 times over `"nexus1" ‖ password`; `nexus.ini`
+  keeps only this key, never the password.
+- Frames: `[length u32 LE][XSalsa20-Poly1305]`; the nonce is the direction's frame counter and is not sent, so a
+  replayed or reordered frame does not open.
+- The first frame each way is `HELLO` with the PC's name. If it does not open, the passwords differ.
+- **Forward secrecy (0.5):** if both HELLOs say Nexus ≥ 0.5, each side then sends `KEX 21` with a fresh X25519 public
+  key, and the keys become `SHA-512(the hash above ‖ X25519 secret ‖ the main PC's public key ‖ the controlled PC's
+  public key)`, with the counters from 0. Someone who learns the password later can no longer open a recorded
+  session. The HELLOs are authenticated with the password's key, so an attacker without the password cannot force
+  the version without KEX. With a 0.4 end no KEX is sent and the link works as before (so does the automatic update
+  to a 0.4 controlled PC). Overview shows "forward secret" or "password key only".
+- Messages: `HELLO 1`, `PING 2`/`PONG 3` (u32 ms, every second; 6 s of silence = a dropped link; see above for
+  250 ms / 2 s while input is across),
+  `ENTER 4` [direction, keep-position, position u16, exits, resistance/4 (0.5)], `LEAVE 5` [has-position, position u16, edge],
+  (exits = a bit per edge that leads to another PC; a 0.2 main PC sends ENTER without it, and the controlled PC then
+  answers with LEAVE without an edge, so old versions and new ones understand each other),
+  `MOVE 6` [dx i16, dy i16], `BUTTON 7` [button 1–5, down], `WHEEL 8` [delta i16, horizontal], `KEY 9` [vk, scan, flags],
+  `CLIPBOARD 10` [UTF-8 text], `AUDIO 11`, `AUDIO_STATE 12`, `FILE_BEGIN 13`–`FILE_END 16`, `UPDATE_BEGIN 17`–`UPDATE_END 19`,
+  `TEST 20`, and since 0.5: `KEX 21`, `LOCKED 22`, `CLIP_BEGIN 23` [format u8][size u32], `CLIP_DATA 24`, `CLIP_END 25`.
+  Messages 21–25 go only to a PC that said in HELLO it has ≥ 0.5; the same for ENTER with its seventh byte.
+- **Separate connections (0.7):** when both HELLOs say ≥ 0.7, the main PC opens two more connections on the same
+  port, each with its own full handshake. The main PC's first message on each is `CHANNEL 26` [kind u8]: 0 input (the
+  link so far), 1 files, 2 clipboard. Files (`FILE_*`) and the clipboard (`CLIPBOARD`, `CLIP_*`) go on their own
+  connection, so a big file or a picture no longer holds up the mouse and keyboard; everything else stays on the
+  input link. The two connections have no timeout (they are silent between copies) and close together with the input
+  link. The controlled PC accepts each connection on its own thread; a new input link replaces the old one. If one
+  does not open, its kind goes on the input link, as before. The clipboard is sent on a thread of its own; a
+  clipboard that reaches the main PC after input has moved on also goes on to the PC with input.
 
-**Sunet (controlat → principal):**
-- Vista și mai nou: WASAPI loopback, adică exact ce se aude pe ieșirea implicită.
-- XP: `waveIn` de pe dispozitivul „Stereo Mix” / „What U Hear”. **Depinde de placa de sunet:** dacă
-  driverul nu oferă acest dispozitiv, pe XP nu putem capta sunetul fără un driver virtual.
-- Trimitem PCM 16-bit stereo la rata mixerului (de obicei 48 kHz, ~1.5 Mbit/s), fără codec, în bucăți de
-  20 ms, pe aceeași legătură TCP criptată (`AUDIO 11` [rată u32][cadre], `AUDIO_STATE 12` [1 loopback,
-  2 Stereo Mix, 3 nimic]). Bucățile de liniște completă nu se trimit. Am ales TCP în loc de UDP: nu mai e nevoie
-  de un port în plus, iar cadrele de 20 ms trec printre bucățile unui transfer de fișiere.
-- Principalul redă prin `waveOut`: pornește după 60 ms în coadă și aruncă bucățile care ar duce coada peste
-  250 ms, ca latența să rămână mică și deriva dintre ceasurile plăcilor de sunet să nu se adune.
-- Pe Vista+, controlatul se aude în continuare și pe boxele lui.
+**Sound (controlled → main):**
+- Vista and later: WASAPI loopback, that is exactly what plays on the default output.
+- XP: `waveIn` from the "Stereo Mix" / "What U Hear" device. **It depends on the sound card:** if the driver does not
+  offer that device, on XP we cannot capture the sound without a virtual driver.
+- We send 16-bit stereo PCM at the mixer's rate (usually 48 kHz, ~1.5 Mbit/s), with no codec, in 20 ms pieces, on the
+  same encrypted TCP link (`AUDIO 11` [rate u32][frames], `AUDIO_STATE 12` [1 loopback, 2 Stereo Mix, 3 none]). Pieces
+  of complete silence are not sent. We chose TCP over UDP: no extra port is needed, and 20 ms frames pass between the
+  pieces of a file transfer.
+- The main PC plays through `waveOut`: it starts after 60 ms in the queue and drops the pieces that would take the
+  queue over 250 ms, so latency stays low and the drift between the sound cards' clocks does not add up.
+- On Vista+, the controlled PC still plays on its own speakers too.
 
-**Clipboard:** la fiecare comutare, PC-ul care cedează inputul trimite clipboardul, înaintea lui `ENTER`/`LEAVE`, dar numai dacă s-a schimbat de la ultima trimitere sau primire (`GetClipboardSequenceNumber`), ca să nu se întoarcă în ecou. UTF-8 invalid e ignorat.
-- **Între PC-uri 0.5 (port din Beamer `core/protocol.py`):** textul (UTF-8, până la 256 KB) și imaginea (`CF_DIB`
-  brut între Windows-uri, până la 8 MB) pleacă împreună, în bucăți: `CLIP_BEGIN` [format: 1 text, 2 DIB][mărime],
-  `CLIP_DATA`…, apoi `CLIP_END` după ultimul format. Receptorul pune toate părțile complete în clipboard deodată, iar
-  aplicația care face paste alege. O parte peste limită rămâne pe loc, nu se trunchiază. Un DIB primit intră în
-  clipboard doar dacă antetul, culorile și pixelii sunt toți acolo (`clip_dib_ok`). Linux nu are DIB: Qt face PNG din
-  DIB la primire și DIB din PNG la trimitere, deci pe fir e mereu `CF_DIB`.
-- **Spre un PC mai vechi:** doar text, în `CLIPBOARD 10`, până la 64 KB, ca înainte.
+**Clipboard:** on each switch, the PC giving up input sends the clipboard, ahead of `ENTER`/`LEAVE`, but only if it changed since it was last sent or received (`GetClipboardSequenceNumber`), so it does not come back as an echo. Invalid UTF-8 is ignored.
+- **Between 0.5 PCs (port of Beamer's `core/protocol.py`):** the text (UTF-8, up to 256 KB) and the picture (raw
+  `CF_DIB` between Windows PCs, up to 8 MB) go together, in pieces: `CLIP_BEGIN` [format: 1 text, 2 DIB][size],
+  `CLIP_DATA`…, then `CLIP_END` after the last format. The receiver puts all the complete parts on the clipboard at
+  once, and the app that pastes picks. A part over its limit stays behind; it is never cut short. A received DIB goes
+  on the clipboard only if its header, colours and pixels are all there (`clip_dib_ok`). Linux has no DIB: Qt makes a
+  PNG from the DIB on receiving and a DIB from the PNG on sending, so it is always `CF_DIB` on the wire.
+- **To an older PC:** text only, in `CLIPBOARD 10`, up to 64 KB, as before.
 
-**Protocol:** e același pe toate versiunile de Windows și are un octet de versiune în handshake, deci principalul și controlatul trebuie doar să aibă aceeași versiune de protocol, nu aceeași versiune de Windows.
+**Protocol:** it is the same on every version of Windows and has a version byte in the handshake, so the main PC and the controlled PC only need the same protocol version, not the same version of Windows.
 
-**Fișiere (`src/files.c`):** copiezi fișiere sau foldere în Explorer (clipboard `CF_HDROP`). La comutare,
-un fir separat le trimite în bucăți de 32 KB, intercalate cu inputul și sunetul: `FILE_BEGIN 13` [număr u32][total u64],
-apoi pentru fiecare element `FILE 14` [e-folder u8][mărime u64][cale relativă UTF-8] și `FILE_DATA 15`,
-iar la final `FILE_END 16`. Părinții vin înaintea conținutului. Receptorul scrie direct de pe firul de rețea în
-`Desktop\Nexus Received\<dată oră>\` și pune elementele de nivel superior în clipboard ca `CF_HDROP`, deci
-**Ctrl+V** le lipește unde vrei.
-- Căile primite sunt validate: doar nume simple, nimic absolut, fără `..` și fără caractere interzise; orice
-  abatere anulează lotul, iar un folder rămas gol se șterge.
-- Nu există limită de mărime; receptorul refuză doar un lot care nu încape pe discul lui. Joncțiunile nu sunt urmate. Un fișier
-  blocat e sărit. Cât timp un transfer e în curs, o nouă copiere rămâne pe loc.
+**Files (`src/files.c`):** you copy files or folders in Explorer (the `CF_HDROP` clipboard). On switching, a separate
+thread sends them in 32 KB pieces, between input and sound: `FILE_BEGIN 13` [count u32][total u64], then for each item
+`FILE 14` [is-folder u8][size u64][relative path, UTF-8] and `FILE_DATA 15`, and at the end `FILE_END 16`. Parents come
+before their contents. The receiver writes straight from the network thread into
+`Desktop\Nexus Received\<date time>\` and puts the top-level items on the clipboard as `CF_HDROP`, so **Ctrl+V** pastes
+them wherever you want.
+- Received paths are checked: plain names only, nothing absolute, no `..` and no forbidden characters; anything else
+  cancels the batch, and a folder left empty is deleted.
+- There is no size limit; the receiver only refuses a batch that does not fit on its disk. Junctions are not followed.
+  A locked file is skipped. While a transfer is running, a new copy stays where it is.
 
-## Etape (fiecare se testează înainte de următoarea)
-1. **M0** ✅ Toolchain + schelet: `nexus.exe` cu fereastră și tray, instanță unică, installer NSIS, build XP-compatibil verificat (`tools/check_xp_imports.py`).
-2. **M1** ✅ (testat pe Win11 contra unor parteneri falși; **netestat încă pe XP real**) Rețea + criptare + mouse/tastatură: margine, dublu-tap, urgență, reconectare. Teste: `build/link_test.exe` (în build), `tests/fake_main.c`, `tests/fake_controlled.c`.
-3. **M2** ✅ Clipboard text (testat pe Win11 în ambele sensuri cu `tests/fake_main.c`).
-4. **M3** ✅ Sunet (WASAPI pe Vista+, Stereo Mix pe XP). Testat pe Win11: captura cu `fake_main audio`, redarea cu `fake_controlled 3 tone`. **Stereo Mix pe XP netestat.**
-5. **M4** ✅ Transfer fișiere prin copy/paste (testat pe Win11 în ambele sensuri, inclusiv refuzul unei căi `..\`, cu `fake_main files`).
-6. **M5** ✅ Autoupdate (`src/update.c`): principalul verifică `releases/latest` la un minut după pornire și apoi la 6 ore,
-   descarcă `Nexus-Setup-X.Y.Z.exe` în `%APPDATA%\Nexus\updates` și arată în sidebar „Install Nexus X.Y.Z”. Un click
-   trimite întâi installerul controlatului (dacă e în urmă), apoi îl rulează local cu `/S`; installerul închide Nexus și
-   îl repornește. Un controlat care se conectează mai târziu cu o versiune mai veche primește automat installerul
-   versiunii principalului (`UPDATE_BEGIN 17` [mărime u32][versiune], `UPDATE_DATA 18`, `UPDATE_END 19`). Controlatul
-   rulează doar o versiune mai nouă decât a lui și doar un fișier complet care începe cu `MZ`. HELLO poartă acum și
-   versiunea. Release-urile le face `.github/workflows/release.yml` la un tag `vX.Y.Z`. Pe Vista+, installerul cere
-   confirmarea UAC pe ecranul acelui PC; pe XP (cont de administrator) e silențios.
-   Testat pe Win11: primirea și rularea (`fake_main update`) și descărcarea reală a release-ului v0.2.0 de pe GitHub.
-7. **Descoperire în rețea** ✅ UDP 24802: `"NXUS?"` întreabă, fiecare Nexus răspunde `"NXUS!"` + rol + versiune + NUL + nume.
-   Principalul întreabă la 3 s (și pe fiecare /24 local, fiindcă Windows trimite 255.255.255.255 pe un singur adaptor);
-   pe pagina Connection apar PC-urile controlate găsite, un click completează adresa. Nimic din răspuns nu e secret.
-8. **Linux** (Python + PySide6, `linux/nexus`), refolosind back-end-urile Wayland din Beamer (`linux/beamer`):
-   - controlat: injectare și clipboard prin portalul RemoteDesktop (cere permisiunea o dată, apoi token);
-   - principal: captură prin portalul InputCapture (KDE 6.6 are doar v1, fără token: **cere permisiunea la fiecare pornire**),
-     cu bariere pe fiecare margine care duce la un PC conectat de pe hartă; aceeași rutare ca pe Windows;
-   - sunet prin `parec`/`pacat` (PipeWire sau PulseAudio), fișierele copiate ca `text/uri-list`;
-   - aceeași fereastră, aceleași pagini și același mod de test ca pe Windows. **X11 netestat.**
-9. **Teste automate** (`tests/driver.py`): `nexus /test` (Windows) și `python -m nexus --test` (Linux) rulează un
-   profil separat (`test.ini`, port 24810, fără cârlige) și primesc comenzi pe 24811, autentificate cu cheia legăturii.
-   Driverul verifică text ↔, cursor și fișiere ↔ între oricare două PC-uri. Trec: Win11 → XP, Win11 → Kubuntu, Kubuntu → XP.
-   `tests/multi.py` verifică lanțul pe hartă (principal → B → C → B → principal, cu clipboardul pe drum): trece cu
-   Kubuntu principal, XP la dreapta lui și Manjaro la dreapta lui XP.
-10. **0.5** (porturi din Beamer, vezi `Nexus-Beamer-gap.md`): rezistență la margine + colțuri + grație, monitoare
-   decalate și DPI mixt, butonul „lipit”, legătură moartă în 2 s, prioritate pe hook și fără power throttling,
-   controlat blocat, imagini și text mare în clipboard, tray cu starea/meniu/notificări, Pause crossing și
-   full-screen hold, log + crash log, scroll în setări, cursorul ascuns pe PC-ul nefolosit, tastă de comutare
-   configurabilă (tap/hold) și taste de salt, Wake-on-LAN, forward secrecy. Teste: `tests/edge_test.c` + `.py`
-   (pereți, colțuri, rezistență, stingere, grație), `tests/link_test.c` + `.py` (X25519, compatibilitate 0.4,
-   bucățile clipboardului, validarea DIB), `tests/driver.py run` (text 200 KB și imagine 640×480 în ambele sensuri,
-   forward secrecy) și `tests/driver.py beat` (VM înghețat: inputul acasă în ~2 s).
-11. **Următoarele (plan, nu sunt în 0.5):**
-   - **Pairing cu cod de 6 cifre** în locul parolei comune: controlatul afișează un cod valabil un minut, o singură
-     dată; principalul îl introduce; un PAKE (CPace peste X25519 din TweetNaCl, cu elligator2 + HKDF scrise peste
-     SHA-512, după `PAIRING.md` și vectorii din Beamer) dă fiecărui principal un token propriu, salvat în ini lângă
-     `peer`. Un atacator are o singură încercare per cod. Varianta intermediară: principalul generează un secret lung
-     și îl arată ca cod, iar parola rămâne pentru PC-urile vechi. Versiunea legăturii crește, cu fallback la parolă.
-   - **Control în ambele sensuri**: ambele roluri în același proces (cârligele pe principal, redarea pe controlat
-     există deja), câte o legătură pe sens între două PC-uri, harta pe fiecare parte și un switch per direcție
-     („This PC drives others” / „Others drive this PC”), ca în Beamer. Cere rutare când două PC-uri vor inputul în
-     același timp: câștigă cel care are mâna pe propriul mouse.
+## Stages (each is tested before the next)
+1. **M0** ✅ Toolchain + skeleton: `nexus.exe` with a window and tray, a single instance, an NSIS installer, an XP-compatible build that is checked (`tools/check_xp_imports.py`).
+2. **M1** ✅ (tested on Win11 against fake partners; **not yet tested on a real XP**) Network + encryption + mouse/keyboard: edge, double tap, emergency key, reconnecting. Tests: `build/link_test.exe` (in the build), `tests/fake_main.c`, `tests/fake_controlled.c`.
+3. **M2** ✅ Clipboard text (tested on Win11 both ways with `tests/fake_main.c`).
+4. **M3** ✅ Sound (WASAPI on Vista+, Stereo Mix on XP). Tested on Win11: capture with `fake_main audio`, playback with `fake_controlled 3 tone`. **Stereo Mix on XP not tested.**
+5. **M4** ✅ File transfer by copy and paste (tested on Win11 both ways, including refusing a `..\` path, with `fake_main files`).
+6. **M5** ✅ Auto-update (`src/update.c`): the main PC checks `releases/latest` a minute after starting and then every
+   6 hours, downloads `Nexus-Setup-X.Y.Z.exe` into `%APPDATA%\ProtagonistLabs\Nexus\updates` and shows "Install Nexus
+   X.Y.Z" in the sidebar. A click first sends the installer to the controlled PC (if it is behind), then runs it here
+   with `/S`; the installer closes Nexus and starts it again. A controlled PC that connects later with an older version
+   gets the main PC's installer automatically (`UPDATE_BEGIN 17` [size u32][version], `UPDATE_DATA 18`,
+   `UPDATE_END 19`). The controlled PC runs only a version newer than its own, and only a complete file that starts
+   with `MZ`. HELLO now carries the version too. Releases are made by `.github/workflows/release.yml` on a `vX.Y.Z`
+   tag. On Vista+, the installer asks for UAC confirmation on that PC's screen; on XP (an administrator account) it is
+   silent. Tested on Win11: receiving and running (`fake_main update`) and a real download of the v0.2.0 release from
+   GitHub.
+7. **Network discovery** ✅ UDP 24802: `"NXUS?"` asks, every Nexus answers `"NXUS!"` + role + version + NUL + name.
+   The main PC asks every 3 s (and on each local /24 too, because Windows sends 255.255.255.255 out of one adapter
+   only); the Connection page lists the controlled PCs found, and a click fills in the address. Nothing in the answer
+   is secret.
+8. **Linux** (Python + PySide6, `linux/nexus`), reusing Beamer's Wayland back ends (`linux/beamer`):
+   - controlled: injection and the clipboard through the RemoteDesktop portal (asks for permission once, then a token);
+   - main: capture through the InputCapture portal (KDE 6.6 has only v1, with no token: **it asks for permission on
+     every start**), with barriers on each edge that leads to a connected PC on the map; the same routing as on Windows;
+   - sound through `parec`/`pacat` (PipeWire or PulseAudio), copied files as `text/uri-list`;
+   - the same window, the same pages and the same test mode as on Windows. **X11 not tested.**
+9. **Automated tests** (`tests/driver.py`): `nexus /test` (Windows) and `python -m nexus --test` (Linux) run a
+   separate profile (`test.ini`, port 24810, no hooks) and take commands on 24811, authenticated with the link's key.
+   The driver checks text both ways, the pointer and files both ways between any two PCs. Passing: Win11 → XP,
+   Win11 → Kubuntu, Kubuntu → XP. `tests/multi.py` checks the chain on the map (main → B → C → B → main, with the
+   clipboard along the way): it passes with Kubuntu as the main PC, XP to its right and Manjaro to the right of XP.
+10. **0.5** (ports from Beamer, see `Nexus-Beamer-gap.md`): resistance at the edge + corners + grace, offset
+   monitors and mixed DPI, the "stuck" button, a dead link in 2 s, priority for the hook and no power throttling,
+   the locked controlled PC, pictures and big text on the clipboard, a tray with state/menu/notifications, Pause
+   crossing and full-screen hold, a log + crash log, a scrolling settings page, the pointer hidden on the PC not in
+   use, a configurable switch key (tap/hold) and jump keys, Wake-on-LAN, forward secrecy. Tests: `tests/edge_test.c`
+   + `.py` (walls, corners, resistance, fading, grace), `tests/link_test.c` + `.py` (X25519, 0.4 compatibility, the
+   clipboard's pieces, DIB validation), `tests/driver.py run` (200 KB of text and a 640×480 picture both ways,
+   forward secrecy) and `tests/driver.py beat` (a frozen VM: input home in about 2 s).
+11. **Next (planned, not in 0.5):**
+   - **Pairing with a 6-digit code** instead of the shared password: the controlled PC shows a code valid for one
+     minute, once; the main PC types it in; a PAKE (CPace over TweetNaCl's X25519, with elligator2 + HKDF written over
+     SHA-512, following Beamer's `PAIRING.md` and test vectors) gives each main PC its own token, saved in the ini next
+     to `peer`. An attacker has one try per code. The in-between option: the main PC generates a long secret and shows
+     it as a code, and the password stays for older PCs. The link version goes up, with a fallback to the password.
+   - **Control both ways**: both roles in one process (the hooks on the main PC and replay on the controlled PC already
+     exist), one link per direction between two PCs, the map on each side and a switch per direction ("This PC drives
+     others" / "Others drive this PC"), as in Beamer. It needs routing when two PCs want input at the same time: the
+     one whose own mouse is in a hand wins.
 
-## Nu facem (cel puțin în v1)
-- Ctrl+Alt+Del către PC-ul controlat: cere un serviciu Windows sau winlogon. Pentru asta folosim combinația de urgență.
-- Ecranul de logon / UAC securizat pe controlat: același motiv.
-- Efectele grafice din Beamer.
+## Not doing (at least in v1)
+- Ctrl+Alt+Del to the controlled PC: it needs a Windows service or winlogon. The emergency combination is for that.
+- The secure logon screen / UAC on the controlled PC: the same reason.
+- Beamer's graphical effects.
 
-## Limitări cunoscute
-- Pe un PC controlat cu Vista sau mai nou, inputul nu ajunge în ferestrele pornite ca administrator (UIPI)
-  cât timp Nexus rulează neelevat. Soluția: pornire elevată prin Task Scheduler la logare.
-- Linux principal pe Wayland: fără scurtătură pentru a trece (nu există hook global de taste); se trece prin margine
-  („Send input across” din tray împinge cursorul prin margine cu mișcare injectată; KWin, cel puțin Plasma 6.6 cu
-  InputCapture v1, nu declanșează bariera pentru mișcare injectată, așa că acolo apare doar o notificare), iar
-  înapoi cu tasta de comutare sau Ctrl+Alt+Pause, cât timp inputul e capturat. Stilul hold aduce inputul acasă la
-  eliberarea tastei. Tastele de salt merg doar cât inputul e dincolo. Fără captură, inputul nu poate sta dincolo
-  (desktopul nu dă nicio tastă), deci comanda de test `cross` pe un principal Linux e anulată imediat de
-  `capture_portal` cât timp captura e acordată: e comportamentul voit din Beamer, nu un bug; testele cu un
-  principal Linux rulează cu dialogul de captură nerăspuns (ca la 0.4) sau prin margine cu mouse-ul real.
-- Linux: cursorul PC-ului nefolosit nu se poate ascunde pe Wayland, iar full-screen hold nu are ce citi; lipsesc.
-- Monitoare decalate cu un gol între ele pe aceeași latură: poziția de-a lungul marginii se socotește peste gol.
-- Pe un PC controlat 0.4 sau mai vechi: fără rezistență pe marginea lui (trece la atingere), fără imagini în
-  clipboard și fără forward secrecy; update-ul automat îl aduce la 0.5.
-- Un PC controlat blocat se vede doar cât are inputul; ENTER spre el aduce inputul înapoi după ~0,5 s.
+## Known limitations
+- On a controlled PC with Vista or later, input does not reach windows started as administrator (UIPI) while Nexus
+  runs unelevated. The way round it: start it elevated through Task Scheduler at sign-in.
+- A Linux main PC on Wayland: no shortcut to cross (there is no global key hook); input crosses through the edge
+  ("Send input across" in the tray pushes the pointer through the edge with injected movement; KWin, at least Plasma
+  6.6 with InputCapture v1, does not trigger the barrier for injected movement, so there only a notification appears),
+  and comes back with the switch key or Ctrl+Alt+Pause while input is captured. The hold style brings input home when
+  the key is released. The jump keys work only while input is across. Without capture, input cannot stay across (the
+  desktop gives no keys), so the `cross` test command on a Linux main PC is cancelled at once by `capture_portal` while
+  capture is granted: that is Beamer's intended behaviour, not a bug; tests with a Linux main PC run with the capture
+  dialog left unanswered (as at 0.4) or through the edge with the real mouse.
+- Linux: the pointer of the PC not in use cannot be hidden on Wayland, and full-screen hold has nothing to read; both
+  are missing.
+- Offset monitors with a gap between them on the same side: the position along the edge is worked out across the gap.
+- On a 0.4 or older controlled PC: no resistance on its edge (it gives at a touch), no pictures on the clipboard and
+  no forward secrecy; the automatic update brings it to 0.5.
+- A locked controlled PC is noticed only while it has input; ENTER to it brings input back after about 0.5 s.
