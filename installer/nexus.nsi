@@ -61,6 +61,7 @@ Section "Nexus"
   File "..\res\fonts\B612Mono-OFL.txt"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortCut "$SMPROGRAMS\Nexus.lnk" "$INSTDIR\nexus.exe"
+  CreateShortCut "$INSTDIR\Nexus tray.lnk" "$INSTDIR\nexus.exe" "/tray"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "Nexus" '"$INSTDIR\nexus.exe" /tray'
 
   ; The controlled PC listens on port 24800: let Nexus through the firewall without a prompt.
@@ -88,10 +89,17 @@ Section "Nexus"
   WriteRegDWORD HKLM "${UNINST}" "NoRepair" 1
 SectionEnd
 
-; An update runs this installer with /S from Nexus, which it closed: start Nexus again.
+; An update runs this installer with /S from Nexus, which it closed, or from Launchpad: start Nexus again. This installer is
+; elevated and Exec would pass that on, so explorer.exe starts it as the user, through a shortcut because it passes no
+; arguments. XP has no elevation.
 Function .onInstSuccess
-  IfSilent 0 +2
-  Exec '"$INSTDIR\nexus.exe" /tray'
+  ${If} ${Silent}
+    ${If} ${AtLeastWinVista}
+      Exec '"$WINDIR\explorer.exe" "$INSTDIR\Nexus tray.lnk"'
+    ${Else}
+      Exec '"$INSTDIR\nexus.exe" /tray'
+    ${EndIf}
+  ${EndIf}
 FunctionEnd
 
 Section "Uninstall"
@@ -106,6 +114,7 @@ Section "Uninstall"
   ${EndIf}
   DeleteRegKey HKLM "${UNINST}"
   Delete "$INSTDIR\nexus.exe"
+  Delete "$INSTDIR\Nexus tray.lnk"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\HankenGrotesk-OFL.txt"
   Delete "$INSTDIR\B612Mono-OFL.txt"

@@ -7,7 +7,19 @@ copied text, pictures and files follow you, and the controlled PC's sound plays 
 Up to four controlled PCs are arranged by dragging them on a map around the main PC, and the pointer moves
 from one to the next as it does between the monitors of one PC.
 
-> **Status:** in progress, version 0.7: mouse, keyboard, clipboard (text and pictures), sound, files, automatic updates, network discovery and several PCs on a map, on Windows (XP–11) and Linux (Wayland). Tested automatically between Windows 11, XP, Kubuntu and Manjaro; the plan and its progress are in [SPEC.md](SPEC.md).
+> **Status:** in progress, version 0.8: mouse, keyboard, clipboard (text and pictures), sound, files, automatic updates, network discovery and several PCs on a map, on Windows (XP–11) and Linux (Wayland). Tested automatically between Windows 11, XP, Kubuntu and Manjaro; the plan and its progress are in [SPEC.md](SPEC.md).
+
+## What's new in 0.8
+
+- **Drag files across.** A file dragged in Explorer to an edge with a PC past it crosses with you, and lands there in
+  `Nexus Received` and on the clipboard.
+- **File copies you can follow and stop:** a progress bar and **Cancel the copy** on the Files page and in the tray. A
+  copy cut off by a dropped link carries on where it stopped once the link is back (between two 0.8 PCs).
+- **One monitor, two PCs:** press **Detect** on the Crossing page of each PC and the monitor's input (DDC/CI) switches
+  with the pointer. Windows Vista or later, and DDC/CI turned on in the monitor's menu.
+- **Scroll Lock holds the edges** while its light is on, as in Synergy and its heirs.
+- **Half an edge:** each PC beside this one can be reached through the whole edge or only half of it.
+- **Back from sleep,** the links connect again at once.
 
 ## What's new in 0.7
 

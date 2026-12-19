@@ -48,7 +48,7 @@
 #define NUDGE_MS 700
 #define WM_SCROLL_TO (WM_APP + 9) /* a control got the focus: scroll it into view */
 
-enum { ID_TRAY_OPEN = 1, ID_TRAY_QUIT, ID_TRAY_SEND, ID_TRAY_PAUSE, ID_TRAY_LOGS, ID_TRAY_ABOUT, ID_TRAY_WAKE0,
+enum { ID_TRAY_OPEN = 1, ID_TRAY_QUIT, ID_TRAY_SEND, ID_TRAY_PAUSE, ID_TRAY_LOGS, ID_TRAY_ABOUT, ID_TRAY_CANCEL, ID_TRAY_WAKE0,
        ID_TRAY_WAKE3 = ID_TRAY_WAKE0 + MAX_PEERS - 1,
        ID_NAV0 = 100, ID_QUIT = 200, ID_SITE, ID_SETUP, ID_ROLE0, ID_ROLE1,
        ID_PASSWORD, ID_PASSWORD_LABEL, ID_UPDATE, ID_FOUND0, ID_FOUND3 = ID_FOUND0 + MAX_FOUND - 1,
@@ -56,7 +56,8 @@ enum { ID_TRAY_OPEN = 1, ID_TRAY_QUIT, ID_TRAY_SEND, ID_TRAY_PAUSE, ID_TRAY_LOGS
        ID_TILE0, ID_TILE3 = ID_TILE0 + MAX_PEERS - 1,
        ID_RES0, ID_RES3 = ID_RES0 + 3, /* edge resistance: touch, light, normal, firm */
        ID_PAUSE, ID_FULLSCREEN, ID_HIDE_POINTER, ID_LOGS, ID_PIZZA, ID_SWITCH_KEY, ID_STYLE_TAP, ID_STYLE_HOLD,
-       ID_JUMP0, ID_JUMP3 = ID_JUMP0 + MAX_PEERS - 1, ID_WAKE0, ID_WAKE3 = ID_WAKE0 + MAX_PEERS - 1 };
+       ID_JUMP0, ID_JUMP3 = ID_JUMP0 + MAX_PEERS - 1, ID_WAKE0, ID_WAKE3 = ID_WAKE0 + MAX_PEERS - 1, ID_FILES_CANCEL, ID_MONITOR,
+       ID_SPAN0, ID_SPAN3 = ID_SPAN0 + MAX_PEERS - 1 };
 enum { K_NAV, K_OUTLINE, K_LINK, K_SEGMENT, K_TILE, K_TOGGLE };
 static const int RESISTANCE[] = {0, 60, DEFAULT_RESISTANCE, 240}; /* px, for ID_RES0.. */
 enum { ROLE_MAIN, ROLE_CONTROLLED };
@@ -136,10 +137,12 @@ typedef struct {
     int status, rtt, audio_state; /* UI thread */
     BYTE mac[6];       /* for Wake-on-LAN, learnt after a connection; all zero: unknown */
     WORD jump;         /* the chord that goes straight there: modifiers << 8 | key */
+    int monitor_input; /* the shared monitor's input that shows it (0.8), 0: none or unknown */
+    int span;          /* SPAN_* of this screen's edge that crosses to it */
 } Peer;
 
 typedef struct { int kind; RECT r; const wchar_t *s; HFONT f; int color; HWND edit; } Label;
-enum { L_TEXT, L_LINE, L_DOT, L_WELL, L_KEYCAP, L_CELL, L_HOME }; /* L_CELL, L_HOME: the map */
+enum { L_TEXT, L_LINE, L_DOT, L_WELL, L_KEYCAP, L_CELL, L_HOME, L_BAR }; /* L_CELL, L_HOME: the map; L_BAR: color is 0..100 */
 
 static struct {
     HINSTANCE inst;
@@ -147,6 +150,9 @@ static struct {
     HWND wnd, hover, nav[NPAGES], quit, site, pizza, update, setup, role[2], pw, pw_label;
     HWND addr[MAX_PEERS], addr_label[MAX_PEERS], tile[MAX_PEERS];
     HWND res[4], pause, fullscreen, hide_pointer, logs, switch_key, style[2], jump[MAX_PEERS], wake[MAX_PEERS];
+    HWND files_cancel, monitor_btn, span[MAX_PEERS];
+    wchar_t monitor_note[200]; /* what Detect found, for the Crossing page */
+    int files_pct; /* the copy's progress as last drawn, -1 for none */
     int scroll, content_h; /* the page column scrolls: how far, and how tall the page is */
     int recording;         /* the Keyboard page waits for a key: 0, 1 the switch key, 2 + n PC n's jump key */
     HICON icon_here, icon_away, icon_paused;
@@ -181,6 +187,8 @@ static struct {
         BOOL hide_pointer;            /* controlled PC: blank its pointer while input is elsewhere */
         BYTE switch_vk;               /* main PC */
         BOOL switch_hold;
+        wchar_t monitor[32];          /* the shared monitor's device (\\.\DISPLAY2), "" for none */
+        int monitor_input;            /* its input (VCP 0x60) that shows this PC */
     } cfg;
     Peer peer[MAX_PEERS]; /* a controlled PC uses peer[0] for its main PC */
 
@@ -192,6 +200,8 @@ static struct {
     char my_name[64];
     wchar_t my_name_w[64];
     BOOL test; /* started with /test: own profile and ports, no hooks, driven over TEST_CONTROL_PORT */
+    BOOL test2; /* /test2: a second test instance on the same PC (test2.ini, its commands on TEST_CONTROL_PORT + 10) */
+    BOOL store; /* the Microsoft Store copy: the Store updates it and Windows starts it at sign-in */
     int port, discovery_port;
     SOCKET discovery;
     Found found[MAX_FOUND]; /* other Nexus PCs answering on this network */
@@ -200,6 +210,7 @@ static struct {
 
     /* UI view of the links */
     BOOL remote; /* main: input is on a controlled PC */
+    BOOL scroll_lock; /* main: Scroll Lock is on, so the edges hold */
     int target;  /* main: the PC with input, -1 while it is here */
     int last;    /* main: the PC input went to last, for the shortcut and for sound */
     wchar_t files_note[256]; /* the latest transfer, for the Files page */
@@ -213,6 +224,8 @@ static void redraw(const RECT *r);
 static BOOL bar_thumb(RECT *r);
 static void test_command(const char *cmd, char *out);
 static void move_peer(int pc, int x, int y);
+static const wchar_t *input_name(int v);
+static int edge_toward(int pc);
 static void go_home(void);
 static int cell_w, cell_h; /* a map cell, set by layout() */
 
@@ -224,6 +237,7 @@ static const wchar_t *PEER_KEY[MAX_PEERS] = {L"peer", L"peer2", L"peer3", L"peer
 static const wchar_t *PLACE_KEY[MAX_PEERS] = {L"place", L"place2", L"place3", L"place4"};
 static const wchar_t *MAC_KEY[MAX_PEERS] = {L"mac", L"mac2", L"mac3", L"mac4"};
 static const wchar_t *JUMP_KEY[MAX_PEERS] = {L"jump", L"jump2", L"jump3", L"jump4"};
+static const wchar_t *SPAN_KEY[MAX_PEERS] = {L"span", L"span2", L"span3", L"span4"};
 
 /* ---- the map: controlled PCs on a grid around this one ---- */
 
@@ -280,7 +294,7 @@ static void config_load(void)
         MoveFileW(old_ini, new_ini); /* refused when the new folder has its own settings: those stay */
     }
     CreateDirectoryW(g.ini, NULL);
-    wcscat(g.ini, g.test ? L"\\test.ini" : L"\\nexus.ini");
+    wcscat(g.ini, g.test2 ? L"\\test2.ini" : g.test ? L"\\test.ini" : L"\\nexus.ini");
 
     GetPrivateProfileStringW(L"nexus", L"role", L"main", v, 128, g.ini);
     g.cfg.role = lstrcmpiW(v, L"controlled") == 0 ? ROLE_CONTROLLED : ROLE_MAIN;
@@ -306,6 +320,8 @@ static void config_load(void)
         if (swscanf(v, L"%2x-%2x-%2x-%2x-%2x-%2x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) == 6)
             for (int k = 0; k < 6; k++) p->mac[k] = (BYTE)b[k];
         p->jump = (WORD)GetPrivateProfileIntW(L"nexus", JUMP_KEY[i], 0, g.ini);
+        p->span = GetPrivateProfileIntW(L"nexus", SPAN_KEY[i], SPAN_WHOLE, g.ini);
+        if (p->span < SPAN_WHOLE || p->span > SPAN_SECOND) p->span = SPAN_WHOLE;
     }
     g.cfg.resistance = GetPrivateProfileIntW(L"nexus", L"resistance", DEFAULT_RESISTANCE, g.ini);
     g.cfg.resistance = max(0, min(1020, g.cfg.resistance));
@@ -313,6 +329,9 @@ static void config_load(void)
     g.cfg.hide_pointer = GetPrivateProfileIntW(L"nexus", L"hide_pointer", 1, g.ini) != 0;
     g.cfg.switch_vk = (BYTE)GetPrivateProfileIntW(L"nexus", L"switch_key", VK_RCONTROL, g.ini);
     if (!g.cfg.switch_vk) g.cfg.switch_vk = VK_RCONTROL;
+    GetPrivateProfileStringW(L"nexus", L"monitor", L"", g.cfg.monitor, 32, g.ini);
+    g.cfg.monitor_input = GetPrivateProfileIntW(L"nexus", L"monitor_input", 0, g.ini) & 0xFF;
+    if (!g.cfg.monitor_input) g.cfg.monitor[0] = 0;
     GetPrivateProfileStringW(L"nexus", L"switch_style", L"tap", v, 128, g.ini);
     g.cfg.switch_hold = !lstrcmpiW(v, L"hold");
     GetPrivateProfileStringW(L"nexus", L"key", L"", v, 128, g.ini);
@@ -346,6 +365,8 @@ static void config_save(void)
         BOOL known = g.peer[i].addr[0] && (b[0] | b[1] | b[2] | b[3] | b[4] | b[5]);
         WritePrivateProfileStringW(L"nexus", MAC_KEY[i], known ? mac : NULL, g.ini);
         WritePrivateProfileStringW(L"nexus", JUMP_KEY[i], g.peer[i].jump ? jump : NULL, g.ini);
+        _snwprintf(jump, 8, L"%d", g.peer[i].span);
+        WritePrivateProfileStringW(L"nexus", SPAN_KEY[i], g.peer[i].addr[0] && g.peer[i].span ? jump : NULL, g.ini);
     }
     wchar_t n[16];
     _snwprintf(n, 16, L"%d", g.cfg.resistance);
@@ -355,6 +376,9 @@ static void config_save(void)
     _snwprintf(n, 16, L"%d", g.cfg.switch_vk);
     WritePrivateProfileStringW(L"nexus", L"switch_key", n, g.ini);
     WritePrivateProfileStringW(L"nexus", L"switch_style", g.cfg.switch_hold ? L"hold" : L"tap", g.ini);
+    _snwprintf(n, 16, L"%d", g.cfg.monitor_input);
+    WritePrivateProfileStringW(L"nexus", L"monitor", g.cfg.monitor[0] ? g.cfg.monitor : NULL, g.ini);
+    WritePrivateProfileStringW(L"nexus", L"monitor_input", g.cfg.monitor[0] ? n : NULL, g.ini);
     /* The stretched key, never the password itself. */
     WritePrivateProfileStringW(L"nexus", L"key", hex, g.ini);
 }
@@ -366,6 +390,10 @@ static void sync_keys(void)
     c.resistance = g.cfg.resistance, c.fullscreen_hold = g.cfg.fullscreen_hold, c.paused = g.cfg.paused;
     c.switch_vk = g.cfg.switch_vk, c.hold = g.cfg.switch_hold;
     for (int i = 0; i < MAX_PEERS; i++) c.jump[i] = g.peer[i].addr[0] ? g.peer[i].jump : 0;
+    for (int e = 0; e < 4; e++) {
+        int n = neighbour(THIS_PC, e);
+        c.span[e] = (BYTE)(n >= 0 && n != THIS_PC ? g.peer[n].span : SPAN_WHOLE);
+    }
     input_main_config(&c);
 }
 
@@ -438,6 +466,7 @@ static BOOL net_send_bulk(int pc, const unsigned char *msg, int len)
 }
 
 static BOOL link_v7(const char *version) { return version_cmp(version, "0.7.0") >= 0; }
+static BOOL link_v8(const char *version) { return version_cmp(version, "0.8.0") >= 0; }
 
 /* Files or the clipboard: on that kind's own connection (0.7), else on the input link as before. */
 static BOOL chan_send(int pc, int kind, const unsigned char *msg, int len)
@@ -452,6 +481,7 @@ static BOOL chan_send(int pc, int kind, const unsigned char *msg, int len)
 }
 
 static BOOL files_out(int pc, const unsigned char *msg, int len) { return chan_send(pc, CHAN_FILES, msg, len); }
+static BOOL files_channel(int pc) { return pc >= 0 && pc < MAX_PEERS && g.peer[pc].ch[CHAN_FILES].up; }
 static BOOL clip_send(int pc, const unsigned char *msg, int len) { return chan_send(pc, CHAN_CLIP, msg, len); }
 
 /* Runs a files or clipboard connection after its handshake, until it or the input link ends. Files are
@@ -474,8 +504,8 @@ static void chan_run(int pc, int kind, SOCKET s, const Link *l)
     int n;
     while (buf && (n = link_recv(&in, buf + 1, LINK_MAX)) > 0) {
         unsigned char *m = buf + 1;
-        if (kind == CHAN_FILES && m[0] >= MSG_FILE_BEGIN && m[0] <= MSG_FILE_END) {
-            files_receive(m, n);
+        if (kind == CHAN_FILES && MSG_IS_FILE(m[0])) {
+            files_receive(pc, m, n);
         } else if (kind == CHAN_CLIP && (m[0] == MSG_CLIPBOARD || (m[0] >= MSG_CLIP_BEGIN && m[0] <= MSG_CLIP_END))) {
             unsigned char *copy = malloc(1 + n);
             if (!copy) continue;
@@ -669,9 +699,9 @@ static void session_run(int pc, SOCKET s, int role, Link l, const char *peer, co
             m[0] = MSG_PONG;
             net_send(pc, m, 5);
         } else if (m[0] >= MSG_UPDATE_BEGIN && m[0] <= MSG_UPDATE_END) {
-            if (role == ROLE_CONTROLLED) update_receive(m, n);
-        } else if (m[0] >= MSG_FILE_BEGIN && m[0] <= MSG_FILE_END) {
-            files_receive(m, n); /* an older PC's: written to disk here, so a big copy never queues up in memory */
+            if (role == ROLE_CONTROLLED && !g.store) update_receive(m, n); /* the Store copy never runs an installer */
+        } else if (MSG_IS_FILE(m[0])) {
+            files_receive(pc, m, n); /* an older PC's: written to disk here, so a big copy never queues up in memory */
         } else {
             unsigned char *copy = malloc(1 + n);
             copy[0] = (unsigned char)pc;
@@ -1049,12 +1079,14 @@ static void status_text(void)
         else _snwprintf(g.note, 256, L"Connected to %ls, the main PC.", name);
     }
     if (g.cfg.role == ROLE_MAIN && g.cfg.paused && !g.remote) wcscat(g.line, L", crossing paused");
+    else if (g.cfg.role == ROLE_MAIN && g.scroll_lock && !g.remote) wcscat(g.line, L", Scroll Lock holds the edges");
     g.line[255] = g.note[255] = 0;
-    _snwprintf(g.tray.szTip, 64, L"Nexus: %ls", g.line);
+    if (g.files_pct >= 0) _snwprintf(g.tray.szTip, 64, L"Nexus: %ls, copying files %d%%", g.line, g.files_pct);
+    else _snwprintf(g.tray.szTip, 64, L"Nexus: %ls", g.line);
     g.tray.szTip[63] = 0;
     /* The icon says where input is: a blue dot while it is on another PC, amber while crossing is paused. */
     BOOL away = g.cfg.role == ROLE_MAIN ? g.remote : st == NS_CONNECTED && !input_controlled_active();
-    g.tray.hIcon = away ? g.icon_away : g.cfg.role == ROLE_MAIN && g.cfg.paused ? g.icon_paused : g.icon_here;
+    g.tray.hIcon = away ? g.icon_away : g.cfg.role == ROLE_MAIN && (g.cfg.paused || g.scroll_lock) ? g.icon_paused : g.icon_here;
     g.tray.uFlags = NIF_TIP | NIF_ICON;
     Shell_NotifyIconW(NIM_MODIFY, &g.tray);
 }
@@ -1626,17 +1658,39 @@ static void ways_in(int pc, wchar_t *out, int cap)
     out[cap - 1] = 0;
 }
 
+/* The shared monitor, on the Crossing page of either role. */
+static int layout_monitor(int mx, int y, int mw)
+{
+    static wchar_t line[300];
+    y = add_text(mx, y, mw, L"Shared monitor", g.button, C_INK) + S(8);
+    if (g.cfg.monitor[0])
+        _snwprintf(line, 300, L"%ls shows this PC on input %d (%ls). When input goes to a PC that has its own input "
+                              L"set here too, the monitor switches to it, and back when input returns.",
+                   g.cfg.monitor + (wcsncmp(g.cfg.monitor, L"\\\\.\\", 4) ? 0 : 4), g.cfg.monitor_input,
+                   input_name(g.cfg.monitor_input));
+    else
+        lstrcpynW(line, g.monitor_note[0] ? g.monitor_note
+                                          : L"One monitor cabled to this PC and another? Show this PC on it, move this "
+                                            L"window onto it and press Detect, then do the same on the other PC. The "
+                                            L"monitor's DDC/CI has to be on (its own menu).", 300);
+    line[299] = 0;
+    y = add_text(mx, y, mw, line, g.body, g.monitor_note[0] && !g.cfg.monitor[0] ? C_AMBER : C_INK2) + S(12);
+    SetWindowTextW(g.monitor_btn, g.cfg.monitor[0] ? L"Stop switching" : L"Detect");
+    place(g.monitor_btn, mx, y, S(170), S(40));
+    return y + S(48);
+}
+
 static void layout_page(void)
 {
     static wchar_t detail[MAX_PEERS + 1][192], address_line[192], ledger[MAX_PEERS][256];
     static wchar_t keycaps[MAX_PEERS + 1][64], jump_text[MAX_PEERS][96], wake_text[MAX_PEERS][64];
     HWND page_controls[] = {g.setup, g.role[0], g.role[1], g.pw, g.pw_label, g.found_btn[0], g.found_btn[1],
                             g.found_btn[2], g.found_btn[3], g.res[0], g.res[1], g.res[2], g.res[3], g.pause,
-                            g.fullscreen, g.hide_pointer, g.switch_key, g.style[0], g.style[1]};
+                            g.fullscreen, g.hide_pointer, g.switch_key, g.style[0], g.style[1], g.files_cancel, g.monitor_btn};
     for (int i = 0; i < (int)(sizeof page_controls / sizeof page_controls[0]); i++) ShowWindow(page_controls[i], SW_HIDE);
     for (int i = 0; i < MAX_PEERS; i++) {
         ShowWindow(g.addr[i], SW_HIDE), ShowWindow(g.addr_label[i], SW_HIDE);
-        ShowWindow(g.jump[i], SW_HIDE), ShowWindow(g.wake[i], SW_HIDE);
+        ShowWindow(g.jump[i], SW_HIDE), ShowWindow(g.wake[i], SW_HIDE), ShowWindow(g.span[i], SW_HIDE);
         if (g.drag != i) ShowWindow(g.tile[i], SW_HIDE);
     }
 
@@ -1720,7 +1774,8 @@ static void layout_page(void)
                          g.body, C_INK2) + S(20);
             state_text(g.hide_pointer, L"Hide this PC's pointer while input is on another PC", g.cfg.hide_pointer, FALSE);
             place(g.hide_pointer, mx, y, mw, S(32));
-            y = add_text(mx, y + S(36), mw, L"Moving this PC's own mouse shows it again.", g.small, C_INK3);
+            y = add_text(mx, y + S(36), mw, L"Moving this PC's own mouse shows it again.", g.small, C_INK3) + S(24);
+            y = layout_monitor(mx, y, mw);
             break;
         }
         if (!peer_count()) {
@@ -1753,7 +1808,18 @@ static void layout_page(void)
             else _snwprintf(ledger[i], 256, L"%ls: no edge leads there. Move it beside a PC, or give it a jump key "
                                             L"on the Keyboard page.", name_of(i));
             ledger[i][255] = 0;
-            y = add_text(mx, y, mw, ledger[i], g.body, ways[0] ? C_INK2 : C_AMBER) + S(6);
+            y = add_text(mx, y, mw, ledger[i], g.body, ways[0] ? C_INK2 : C_AMBER) + S(2);
+            int e = edge_toward(i);
+            if (e >= 0) { /* this screen's edge toward it: all of it, or half */
+                static const wchar_t *halves[2][3] = {{L"Crosses along the whole edge", L"Crosses along the upper half only",
+                                                       L"Crosses along the lower half only"},
+                                                      {L"Crosses along the whole edge", L"Crosses along the left half only",
+                                                       L"Crosses along the right half only"}};
+                SetWindowTextW(g.span[i], halves[e >= EDGE_TOP][g.peer[i].span]);
+                place(g.span[i], mx, y, mw, S(26));
+                y += S(28);
+            }
+            y += S(4);
         }
         y = add_text(mx, y + S(10), mw,
                      L"Drag a PC to another cell, or select it and use the arrow keys. A PC crosses to the one "
@@ -1779,8 +1845,9 @@ static void layout_page(void)
         y += S(36);
         state_text(g.fullscreen, L"Hold the edges while a full-screen app or game has focus", g.cfg.fullscreen_hold, FALSE);
         place(g.fullscreen, mx, y, mw, S(32));
-        y = add_text(mx, y + S(36), mw, L"The keys on the Keyboard page still switch while the edges hold.", g.small,
-                     C_INK3);
+        y = add_text(mx, y + S(36), mw, L"Scroll Lock holds the edges too, while its light is on. The keys on the "
+                                        L"Keyboard page still switch while the edges hold.", g.small, C_INK3) + S(24);
+        y = layout_monitor(mx, y, mw);
         break;
     case PAGE_KEYBOARD:
         if (!main_pc) {
@@ -1885,11 +1952,16 @@ static void layout_page(void)
         break;
     case PAGE_FILES:
         y = add_text(mx, y, mw,
-                     L"Copy files or folders in Explorer, cross to another PC and press Ctrl+V. They travel when "
-                     L"you cross and land in a dated folder under Nexus Received on its desktop, whatever their "
-                     L"size.",
+                     L"Copy files or folders in Explorer, cross to another PC and press Ctrl+V, or drag them to the "
+                     L"edge that leads there. They travel when you cross and land in a dated folder under Nexus "
+                     L"Received on its desktop, whatever their size.",
                      g.body, C_INK2);
         if (g.files_note[0]) y = add_text(mx, y + S(16), mw, g.files_note, g.body, C_INK);
+        if (g.files_pct >= 0) {
+            add_label(L_BAR, mx, y + S(16), mw, S(8), NULL, NULL, g.files_pct, NULL);
+            place(g.files_cancel, mx, y + S(40), S(170), S(40));
+            y += S(80);
+        }
         break;
     case PAGE_SOUND: {
         static wchar_t sound[400];
@@ -2061,6 +2133,13 @@ static void render(HDC dc, RECT c)
             text(dc, l->s, l->r, l->f, color(l->color), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
             break;
         case L_CELL: round_rect(dc, &l->r, S(10), NO_FILL, p->rule, S(1)); break;
+        case L_BAR: {
+            RECT done = l->r;
+            round_rect(dc, &l->r, S(4), p->well, p->edge, S(1));
+            done.right = done.left + (done.right - done.left) * l->color / 100;
+            if (done.right - done.left >= S(8)) round_rect(dc, &done, S(4), p->signal, p->signal, S(1));
+            break;
+        }
         case L_HOME: {
             RECT t = l->r;
             round_rect(dc, &l->r, S(10), p->well, p->signal, S(2));
@@ -2270,6 +2349,136 @@ static void wake_or_tell(int pc)
     notify(L"Nexus", t);
 }
 
+/* ---- the shared monitor: one monitor cabled to two PCs follows input (DDC/CI, VCP 0x60 "input source") ----
+ * The PC input leaves switches it, since a monitor surely listens on the input it shows. Vista and later:
+ * dxva2.dll is looked up, so XP runs without it. Idea from Deskflow DDC (github.com/Fantasy1316/deskflow-ddc). */
+
+typedef struct { HANDLE h; WCHAR desc[128]; } PhysicalMonitor; /* PHYSICAL_MONITOR */
+typedef struct { const wchar_t *device; HMONITOR found; } MonitorSearch;
+
+static BOOL CALLBACK monitor_match(HMONITOR mon, HDC dc, LPRECT r, LPARAM arg)
+{
+    MonitorSearch *s = (MonitorSearch *)arg;
+    MONITORINFOEXW mi;
+    (void)dc, (void)r;
+    mi.cbSize = sizeof mi;
+    if (GetMonitorInfoW(mon, (MONITORINFO *)&mi) && !lstrcmpiW(mi.szDevice, s->device)) s->found = mon;
+    return !s->found;
+}
+
+/* The monitor's input: read (set 0) or switched to set. -1 when it does not answer, or before Vista. */
+static int monitor_input(const wchar_t *device, int set)
+{
+    typedef BOOL(WINAPI * Count)(HMONITOR, DWORD *);
+    typedef BOOL(WINAPI * Get)(HMONITOR, DWORD, PhysicalMonitor *);
+    typedef BOOL(WINAPI * Free)(DWORD, PhysicalMonitor *);
+    typedef BOOL(WINAPI * SetVcp)(HANDLE, BYTE, DWORD);
+    typedef BOOL(WINAPI * GetVcp)(HANDLE, BYTE, DWORD *, DWORD *, DWORD *);
+    HMODULE dll = LoadLibraryW(L"dxva2.dll");
+    Count count = dll ? (Count)(void *)GetProcAddress(dll, "GetNumberOfPhysicalMonitorsFromHMONITOR") : NULL;
+    Get get = dll ? (Get)(void *)GetProcAddress(dll, "GetPhysicalMonitorsFromHMONITOR") : NULL;
+    Free release = dll ? (Free)(void *)GetProcAddress(dll, "DestroyPhysicalMonitors") : NULL;
+    SetVcp set_vcp = dll ? (SetVcp)(void *)GetProcAddress(dll, "SetVCPFeature") : NULL;
+    GetVcp get_vcp = dll ? (GetVcp)(void *)GetProcAddress(dll, "GetVCPFeatureAndVCPFeatureReply") : NULL;
+    MonitorSearch s = {device, NULL};
+    PhysicalMonitor pm[4];
+    DWORD n = 0, type, now, most;
+    int r = -1;
+    EnumDisplayMonitors(NULL, NULL, monitor_match, (LPARAM)&s);
+    if (count && get && release && set_vcp && get_vcp && s.found && count(s.found, &n) && n && n <= 4 && get(s.found, n, pm)) {
+        for (DWORD i = 0; i < n && r < 0; i++) /* a few report junk above the low byte */
+            if (set ? set_vcp(pm[i].h, 0x60, (DWORD)set) : get_vcp(pm[i].h, 0x60, &type, &now, &most))
+                r = set ? set : (int)(now & 0xFF);
+        release(n, pm);
+    }
+    if (dll) FreeLibrary(dll);
+    return r;
+}
+
+static DWORD WINAPI monitor_thread(void *arg) /* DDC/CI answers in tens of milliseconds, so off the UI thread */
+{
+    int to = (int)(INT_PTR)arg;
+    wchar_t device[32];
+    EnterCriticalSection(&g.cs);
+    lstrcpynW(device, g.cfg.monitor, 32);
+    LeaveCriticalSection(&g.cs);
+    int r = monitor_input(device, to);
+    log_line("shared monitor %ls: input %d%s", device, to, r < 0 ? " refused" : "");
+    return 0;
+}
+
+static const wchar_t *input_name(int v)
+{
+    switch (v) {
+    case 1: return L"VGA 1";
+    case 2: return L"VGA 2";
+    case 3: return L"DVI 1";
+    case 4: return L"DVI 2";
+    case 15: return L"DisplayPort 1";
+    case 16: return L"DisplayPort 2";
+    case 17: return L"HDMI 1";
+    case 18: return L"HDMI 2";
+    }
+    return L"its own number";
+}
+
+/* This PC's input on the shared monitor, to every 0.8 PC connected (0: no shared monitor). */
+static void monitor_tell(int pc)
+{
+    unsigned char m[2] = {MSG_MONITOR, (unsigned char)(g.cfg.monitor[0] ? g.cfg.monitor_input : 0)};
+    for (int i = 0; i < MAX_PEERS; i++)
+        if ((pc < 0 || pc == i) && link_v8(g.peer[i].version)) net_send(i, m, 2);
+}
+
+/* Detect: the monitor the Nexus window is on, showing this PC now. Again: no shared monitor. */
+static void monitor_detect(void)
+{
+    if (g.cfg.monitor[0]) {
+        g.cfg.monitor[0] = 0, g.cfg.monitor_input = 0, g.monitor_note[0] = 0;
+    } else {
+        MONITORINFOEXW mi;
+        mi.cbSize = sizeof mi;
+        GetMonitorInfoW(MonitorFromWindow(g.wnd, MONITOR_DEFAULTTONEAREST), (MONITORINFO *)&mi);
+        int v = monitor_input(mi.szDevice, 0);
+        if (v > 0) {
+            EnterCriticalSection(&g.cs);
+            lstrcpynW(g.cfg.monitor, mi.szDevice, 32);
+            g.cfg.monitor_input = v;
+            LeaveCriticalSection(&g.cs);
+            g.monitor_note[0] = 0;
+        } else {
+            HMODULE dll = LoadLibraryW(L"dxva2.dll");
+            lstrcpynW(g.monitor_note, dll ? L"The monitor this window is on did not answer. Turn DDC/CI on in its own menu "
+                                            L"and try again."
+                                          : L"Switching a monitor's input needs Windows Vista or later.", 200);
+            if (dll) FreeLibrary(dll);
+            g.monitor_note[199] = 0;
+        }
+        log_line("shared monitor: %ls, input %d", mi.szDevice, v);
+    }
+    config_save();
+    monitor_tell(-1);
+    refresh();
+}
+
+/* Every beat: input moved, so the PC it left switches the shared monitor to the PC it went to. The other
+ * PC switches too where it can; both ask for the same input.
+ * ponytail: two PCs and this one on one monitor; with a third, a hop between two controlled PCs is not followed */
+static void monitor_follow(void)
+{
+    static int where = -2, sent; /* sent: the input last asked for, so it is not asked for twice */
+    int now = g.cfg.role == ROLE_MAIN ? g.target : input_controlled_active() ? THIS_PC : -1;
+    if (now == where) return;
+    if (where == -2) sent = g.cfg.monitor_input; /* at the start: as it is, this PC's own presumably */
+    where = now;
+    int to = g.cfg.role == ROLE_MAIN ? (now >= 0 ? g.peer[now].monitor_input : g.cfg.monitor_input)
+                                     : (now == THIS_PC ? g.cfg.monitor_input : g.peer[0].monitor_input);
+    if (!g.cfg.monitor[0] || !g.cfg.monitor_input || to <= 0 || to == sent) return;
+    sent = to;
+    HANDLE t = CreateThread(NULL, 0, monitor_thread, (void *)(INT_PTR)to, 0, NULL);
+    if (t) CloseHandle(t);
+}
+
 static void about(void)
 {
     MessageBoxW(g.wnd,
@@ -2333,6 +2542,7 @@ static void tray_menu(void)
                 AppendMenuW(m, MF_STRING, ID_TRAY_WAKE0 + i, wake_label[i]);
             }
     }
+    if (files_progress() >= 0) AppendMenuW(m, MF_STRING, ID_TRAY_CANCEL, L"Cancel the file copy");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, ID_TRAY_LOGS, L"Open log folder");
     AppendMenuW(m, MF_STRING, ID_TRAY_ABOUT, L"About Nexus");
@@ -2419,7 +2629,7 @@ static void clipboard_send(int pc)
     int text_n = 0;
     unsigned int picture_n = 0;
     /* Files copied in Explorer go instead of text; a transfer still running keeps the new copy back. */
-    if (drop && !files_send((HDROP)drop, name_of(pc), pc))
+    if (drop && !files_send((HDROP)drop, name_of(pc), pc, link_v8(g.peer[pc].version)))
         lstrcpynW(g.files_note, L"Still sending the last files; copy the new ones again once they are across.", 256);
     if (w) {
         text_n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL) - 1; /* without the NUL */
@@ -2542,6 +2752,13 @@ static void update_peer(int pc)
 {
     wchar_t path[MAX_PATH];
     const Peer *p = &g.peer[pc];
+    if (g.store) { /* it downloads no installers, so it has none to send */
+        if (p->version[0] && version_cmp(p->version, NEXUS_VERSION) < 0)
+            _snwprintf(g.update_note, 256, L"%ls runs Nexus %hs. Update it there to Nexus " WIDEN(NEXUS_VERSION) L".",
+                       name_of(pc), p->version);
+        g.update_note[255] = 0;
+        return;
+    }
     if (!p->version[0])
         _snwprintf(g.update_note, 256, L"%ls runs a Nexus too old to be updated from here. Install "
                                        L"Nexus " WIDEN(NEXUS_VERSION) L" there by hand once.", name_of(pc));
@@ -2660,6 +2877,8 @@ static void beat(void)
 {
     static int locked, hidden;
     DWORD now = GetTickCount();
+    if (files_progress() != g.files_pct) g.files_pct = files_progress(), refresh(); /* the bar, the tray's tip */
+    monitor_follow();
     if (g.cfg.role == ROLE_MAIN && g.target >= 0) {
         int pc = g.target;
         Peer *p = &g.peer[pc];
@@ -2727,6 +2946,9 @@ static void on_net_msg(int pc, unsigned char *msg, int len)
         t[199] = 0;
         notify(L"Input came home", t);
         refresh();
+    } else if (msg[0] == MSG_MONITOR && len == 2) {
+        p->monitor_input = msg[1];
+        log_line("link %d: its input on the shared monitor is %d", pc, msg[1]);
     } else if (msg[0] == MSG_PONG && len == 5) {
         DWORD sent = msg[1] | msg[2] << 8 | msg[3] << 16 | (DWORD)msg[4] << 24;
         p->rtt = (int)(GetTickCount() - sent);
@@ -2774,6 +2996,8 @@ static LRESULT CALLBACK wnd_proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         g.pause = add_button(L"", ID_PAUSE, K_TOGGLE);
         g.fullscreen = add_button(L"", ID_FULLSCREEN, K_TOGGLE);
         g.hide_pointer = add_button(L"", ID_HIDE_POINTER, K_TOGGLE);
+        g.files_cancel = add_button(L"Cancel the copy", ID_FILES_CANCEL, K_OUTLINE);
+        g.monitor_btn = add_button(L"", ID_MONITOR, K_OUTLINE);
         g.logs = add_button(L"Open log folder", ID_LOGS, K_LINK);
         g.pizza = add_button(L"Buy me a pizza", ID_PIZZA, K_LINK);
         add_tooltip(g.pizza, L"Optional. It goes toward code signing and a Steam listing.");
@@ -2783,6 +3007,8 @@ static LRESULT CALLBACK wnd_proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         for (int i = 0; i < MAX_PEERS; i++) {
             g.jump[i] = add_button(L"Set", ID_JUMP0 + i, K_OUTLINE);
             g.wake[i] = add_button(L"", ID_WAKE0 + i, K_LINK);
+            g.span[i] = add_button(L"", ID_SPAN0 + i, K_LINK);
+            add_tooltip(g.span[i], L"Click to change. The rest of the edge holds the pointer, as an edge with no PC.");
         }
         apply_theme();
         tray_add();
@@ -2889,9 +3115,12 @@ static LRESULT CALLBACK wnd_proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
             input_main_record(id == ID_SWITCH_KEY ? 1 : 2);
             refresh();
         } else if (id >= ID_WAKE0 && id <= ID_WAKE3) wake(id - ID_WAKE0);
+        else if (id >= ID_SPAN0 && id <= ID_SPAN3) g.peer[id - ID_SPAN0].span = (g.peer[id - ID_SPAN0].span + 1) % 3, save_and_sync();
         else if (id >= ID_TRAY_WAKE0 && id <= ID_TRAY_WAKE3) wake(id - ID_TRAY_WAKE0);
         else if (id == ID_LOGS || id == ID_TRAY_LOGS) open_log_folder();
         else if (id == ID_TRAY_ABOUT) about();
+        else if (id == ID_FILES_CANCEL || id == ID_TRAY_CANCEL) files_cancel();
+        else if (id == ID_MONITOR) monitor_detect();
         else if (id == ID_TRAY_SEND) input_main_cross(-1);
         else if (id == ID_ROLE0 || id == ID_ROLE1) set_role(id - ID_ROLE0);
         else if ((id == ID_PASSWORD || (id >= ID_ADDR0 && id <= ID_ADDR3)) &&
@@ -2956,7 +3185,9 @@ static LRESULT CALLBACK wnd_proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
             if (sound) audio_play_stop();
         } else if (g.cfg.role == ROLE_CONTROLLED) {
             audio_capture_start(audio_out);
+            monitor_tell((int)lp);
         } else {
+            monitor_tell((int)lp);
             update_peer((int)lp);
             config_save(); /* the MAC SendARP may have learnt, for Wake-on-LAN */
         }
@@ -3026,10 +3257,32 @@ static LRESULT CALLBACK wnd_proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         g.remote = (BOOL)wp;
         refresh();
         return 0;
+    case WM_INPUT_DRAG: { /* a drag pushes on an edge: a drop target there, if a PC is past it */
+        int pc = g.cfg.role == ROLE_MAIN ? neighbour(THIS_PC, (int)wp) : -1;
+        if (pc >= 0 && pc != THIS_PC && up(pc) && files_progress() < 0)
+            input_drop_show((short)LOWORD(lp), (short)HIWORD(lp), (int)wp);
+        return 0;
+    }
+    case WM_INPUT_DROP: { /* files dropped at that edge: they go, and input follows (input.c) */
+        int pc = neighbour(THIS_PC, (int)wp);
+        if (pc < 0 || pc == THIS_PC || !up(pc)) return 0;
+        log_line("files dragged to the %ls edge go to link %d", EDGE_NAMES[wp], pc);
+        return files_send((HDROP)lp, name_of(pc), pc, link_v8(g.peer[pc].version));
+    }
+    case WM_INPUT_SCROLL:
+        g.scroll_lock = (BOOL)wp;
+        log_line("Scroll Lock %s: the edges %s", wp ? "on" : "off", wp ? "hold" : "give again");
+        refresh();
+        return 0;
     case WM_TRAY:
         if (lp == WM_LBUTTONUP || lp == WM_LBUTTONDBLCLK) show_window();
         else if (lp == WM_RBUTTONUP) tray_menu();
         return 0;
+    case WM_POWERBROADCAST:
+        /* Back from sleep: the links died while it slept, but a socket learns that only from its timeout.
+         * Dialled again at once instead, so input crosses as soon as the screen is on. */
+        if (wp == PBT_APMRESUMEAUTOMATIC) log_line("back from sleep: the links start again"), net_restart(-1);
+        return TRUE;
     case WM_SETTINGCHANGE:
         if (lp && lstrcmpW((const wchar_t *)lp, L"ImmersiveColorSet") == 0) apply_theme(), refresh();
         return 0;
@@ -3257,6 +3510,33 @@ static void test_command(const char *cmd, char *out)
         WideCharToMultiByte(CP_UTF8, 0, t, -1, out, cap, NULL, NULL);
     } else if (!strncmp(cmd, "quit", 4)) {
         PostMessageW(g.wnd, WM_NEXUS_QUIT, 0, 0);
+    } else if (!strncmp(cmd, "files-cancel", 12)) { /* 0.8: as the Cancel button */
+        files_cancel();
+    } else if (!strncmp(cmd, "files-pct", 9)) {
+        _snprintf(out, cap, "%d", files_progress());
+    } else if (!strncmp(cmd, "drop", 4)) { /* every link closes, as a network that went away; they dial again */
+        EnterCriticalSection(&g.cs);
+        for (int i = 0; i < MAX_PEERS; i++) {
+            if (g.peer[i].conn != INVALID_SOCKET) shutdown(g.peer[i].conn, SD_BOTH);
+            for (int k = CHAN_FILES; k <= CHAN_CLIP; k++)
+                if (g.peer[i].ch[k].s != INVALID_SOCKET) shutdown(g.peer[i].ch[k].s, SD_BOTH);
+        }
+        LeaveCriticalSection(&g.cs);
+    } else if (!strncmp(cmd, "resume", 6)) { /* as Windows says after sleep */
+        SendMessageW(g.wnd, WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC, 0);
+    } else if (!strncmp(cmd, "monitor-read", 12)) { /* the shared monitor's input as Detect reads it; never sets it */
+        MONITORINFOEXW mi;
+        char dev[64];
+        mi.cbSize = sizeof mi;
+        GetMonitorInfoW(MonitorFromWindow(g.wnd, MONITOR_DEFAULTTONEAREST), (MONITORINFO *)&mi);
+        WideCharToMultiByte(CP_UTF8, 0, mi.szDevice, -1, dev, sizeof dev, NULL, NULL);
+        _snprintf(out, cap, "%s %d", dev, monitor_input(mi.szDevice, 0));
+    } else if (!strncmp(cmd, "monitor-fake ", 13)) { /* "monitor-fake N": a shared monitor no PC has, input N */
+        lstrcpynW(g.cfg.monitor, L"\\\\.\\NEXUSTEST", 32);
+        g.cfg.monitor_input = atoi(arg) & 0xFF;
+        monitor_tell(-1);
+    } else if (!strncmp(cmd, "monitor-peer", 12)) {
+        _snprintf(out, cap, "%d", g.peer[0].monitor_input);
     } else {
         lstrcpynA(out, "unknown or not now", cap);
     }
@@ -3268,7 +3548,7 @@ static DWORD WINAPI test_thread(void *unused)
     (void)unused;
     struct sockaddr_in a = {0};
     a.sin_family = AF_INET;
-    a.sin_port = htons(TEST_CONTROL_PORT);
+    a.sin_port = htons(TEST_CONTROL_PORT + (g.test2 ? 10 : 0));
     SOCKET ls = socket(AF_INET, SOCK_STREAM, 0);
     if (bind(ls, (struct sockaddr *)&a, sizeof a) != 0 || listen(ls, 1) != 0) return 0;
     static unsigned char in[LINK_MAX + 1], out[1 + 4096];
@@ -3312,6 +3592,9 @@ static void ecosystem_card(void)
     _snwprintf(tmp, MAX_PATH, L"%ls.tmp", path);
     tmp[MAX_PATH - 1] = 0;
     GetModuleFileNameW(NULL, exe, MAX_PATH);
+    /* The Store copy's folder is renamed with every version; its alias stays put. */
+    if (g.store && SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, exe) == S_OK)
+        wcscat(exe, L"\\Microsoft\\WindowsApps\\nexus.exe");
     WideCharToMultiByte(CP_UTF8, 0, exe, -1, exe8, sizeof exe8, NULL, NULL);
     int at = 0;
     for (const char *c = exe8; *c; c++) {
@@ -3338,9 +3621,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 {
     (void)prev;
     g.test = wcsstr(cmd, L"/test") != NULL;
+    g.test2 = wcsstr(cmd, L"/test2") != NULL;
+    { /* Windows 8 added packages; XP and 7 have no such function, so it is looked up */
+        typedef LONG(WINAPI * PackageName)(UINT32 *, PWSTR);
+        PackageName package_name =
+            (PackageName)(void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetCurrentPackageFullName");
+        UINT32 len = 0;
+        g.store = package_name && package_name(&len, NULL) != 15700; /* APPMODEL_ERROR_NO_PACKAGE */
+    }
     g.port = g.test ? TEST_LINK_PORT : LINK_PORT;
-    g.app_class = g.test ? L"NexusTestWnd" : L"NexusWnd";
-    CreateMutexW(NULL, FALSE, g.test ? L"Local\\NexusTest" : L"Local\\Nexus");
+    g.app_class = g.test2 ? L"NexusTest2Wnd" : g.test ? L"NexusTestWnd" : L"NexusWnd";
+    CreateMutexW(NULL, FALSE, g.test2 ? L"Local\\NexusTest2" : g.test ? L"Local\\NexusTest" : L"Local\\Nexus");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
         HWND other = FindWindowW(g.app_class, NULL);
         if (other) {
@@ -3367,7 +3658,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     WSAStartup(MAKEWORD(2, 2), &wsa);
     InitializeCriticalSection(&g.cs);
     g.listener = INVALID_SOCKET;
-    g.target = g.last = g.drag = -1;
+    g.target = g.last = g.drag = g.files_pct = -1;
     for (int i = 0; i < MAX_PEERS; i++) {
         g.peer[i].wake = CreateEventW(NULL, FALSE, FALSE, NULL);
         g.peer[i].conn = INVALID_SOCKET;
@@ -3393,8 +3684,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     }
     OSVERSIONINFOW os = {sizeof os, 0, 0, 0, 0, {0}};
     GetVersionExW(&os);
-    log_line("Nexus %s starts on Windows %lu.%lu.%lu as the %s PC%s", NEXUS_VERSION, os.dwMajorVersion,
-             os.dwMinorVersion, os.dwBuildNumber, g.cfg.role == ROLE_MAIN ? "main" : "controlled", g.test ? " (test)" : "");
+    log_line("Nexus %s%s starts on Windows %lu.%lu.%lu as the %s PC%s", NEXUS_VERSION, g.store ? " from the Microsoft Store" : "",
+             os.dwMajorVersion, os.dwMinorVersion, os.dwBuildNumber, g.cfg.role == ROLE_MAIN ? "main" : "controlled",
+             g.test ? " (test)" : "");
     if (GetPrivateProfileIntW(L"nexus", L"pointer_hidden", 0, g.ini)) { /* hidden when Nexus last stopped */
         input_restore_pointer();
         WritePrivateProfileStringW(L"nexus", L"pointer_hidden", NULL, g.ini);
@@ -3428,14 +3720,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     int win_w = min(S(1000), work.right - work.left), win_h = min(S(800), work.bottom - work.top);
     g.bar_grab = -1;
     g.logo = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON, S(32), S(32), 0);
+    OleInitialize(NULL); /* the drop target that takes files dragged to an edge */
     CreateWindowExW(WS_EX_CONTROLPARENT, g.app_class, g.test ? L"Nexus (test)" : L"Nexus", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                     work.left + (work.right - work.left - win_w) / 2, work.top + (work.bottom - work.top - win_h) / 2,
                     win_w, win_h, NULL, NULL, inst, NULL);
     /* A test instance leaves this PC's mouse and keys alone, unless a test VM asks for real hooks. */
-    if (!g.test || wcsstr(cmd, L"/hooks")) input_main_start(g.wnd);
-    files_init(g.wnd, files_out);
+    if (!g.test || wcsstr(cmd, L"/hooks")) input_main_start(g.wnd), input_drop_init(g.wnd);
+    files_init(g.wnd, files_out, files_channel);
     if (g.test) CloseHandle(CreateThread(NULL, 0, test_thread, NULL, 0, NULL));
-    else update_start(g.wnd, is_main_pc);
+    else if (!g.store) update_start(g.wnd, is_main_pc);
     sync_input();
     sync_keys();
     for (int i = 0; i < MAX_PEERS; i++) CloseHandle(CreateThread(NULL, 0, net_thread, (void *)(INT_PTR)i, 0, NULL));

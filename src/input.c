@@ -10,6 +10,8 @@
 
 #include "link.h" /* winsock2.h before windows.h */
 #include "input.h"
+#include <ole2.h>
+#include <shellapi.h>
 #include <stdio.h>
 
 #define HT_SET (WM_APP + 1)    /* wParam: some PC connected, lParam: edges that lead to one */
@@ -18,6 +20,7 @@
 #define HT_RECORD (WM_APP + 4) /* wParam: 1 a key, 2 a chord */
 #define HT_SHOW (WM_APP + 5)   /* the local mouse moved while the pointer was hidden */
 #define HT_CROSS (WM_APP + 6)  /* wParam: 1 + the PC, 0 the one used last: as the switch key, from the tray */
+#define HT_DRAG_CROSS (WM_APP + 7) /* files dropped at edge wParam, at lParam (x, y): input follows them */
 #define TAP_MS 400
 #define INJECTED_MARK 0x5355584E /* "NXUS" in SendInput's dwExtraInfo: Raw Input's only way to know our own moves */
 
@@ -286,6 +289,9 @@ static struct {
     HWND ui, hider;
     DWORD thread;
     BOOL connected, remote, tap_clean, raw_ok, abs_pointer, holding, switch_eaten, settling;
+    BOOL scroll; /* Scroll Lock is on: the edges hold, as in Synergy and its heirs */
+    BOOL drag_told; /* this press's drag reached an edge and the UI thread knows */
+    BOOL eat_up;    /* files were dropped at an edge: the left button's release, over there, is not sent */
     int edges, buttons, recording; /* edges: bit per edge of this screen that leads to a connected PC */
     InputConfig cfg;
     BYTE down[256], passdown[256];
@@ -321,7 +327,7 @@ static void enter(POINT from, BOOL keep, int edge, int pc)
 
 static void leave_local(POINT to)
 {
-    m.remote = m.holding = FALSE;
+    m.remote = m.holding = m.eat_up = FALSE;
     ShowWindow(m.hider, SW_HIDE);
     SetCursorPos(to.x, to.y);
     m.back = to, m.settling = TRUE, m.moved_at = GetTickCount();
@@ -367,8 +373,15 @@ static BOOL fullscreen_app(void)
     return EqualRect(&r, &mi.rcMonitor) && (!quns || state == 2 /* QUNS_BUSY */);
 }
 
-/* Whether the edges may give now: not paused, and not held for a full-screen app. */
-static BOOL edges_open(void) { return !m.cfg.paused && !(m.cfg.fullscreen_hold && fullscreen_app()); }
+/* Whether p is on the part of edge e that crosses (the rest holds, as an edge with no PC past it). */
+static BOOL in_span(const Screens *s, POINT p, int e)
+{
+    int half = along(s, p, e) >= 32768;
+    return m.cfg.span[e] == SPAN_WHOLE || half == (m.cfg.span[e] == SPAN_SECOND);
+}
+
+/* Whether the edges may give now: not paused, Scroll Lock off, and not held for a full-screen app. */
+static BOOL edges_open(void) { return !m.cfg.paused && !m.scroll && !(m.cfg.fullscreen_hold && fullscreen_app()); }
 
 /* The hand moved the mouse by dx, dy (Raw Input, before Windows stops the pointer at the edge). */
 static void push(int dx, int dy)
@@ -381,10 +394,12 @@ static void push(int dx, int dy)
     for (int e = 0; e < 4; e++) {
         if (!(m.edges & 1 << e)) continue;
         int out = outward(e, dx, dy);
-        BOOL wall = wall_at(s, p, e) && !in_corner(s, p, e);
+        BOOL wall = wall_at(s, p, e) && !in_corner(s, p, e) && in_span(s, p, e);
         if (wall && out > 0 && m.buttons) recheck_buttons();
-        if (m.buttons) { /* a drag that reaches the edge is a drag, not a crossing */
+        if (m.buttons) { /* a drag that reaches the edge is a drag, not a crossing, unless it carries files */
             m.press[e].travel = 0;
+            if (wall && out > 0 && m.buttons == 1 << 1 && !m.drag_told && edges_open())
+                m.drag_told = TRUE, PostMessageW(m.ui, WM_INPUT_DRAG, e, MAKELPARAM(p.x, p.y));
             continue;
         }
         if (wall && out > 0 && !edges_open()) continue;
@@ -401,7 +416,7 @@ static void touch(POINT p)
 {
     const Screens *s = screens(&m.screens);
     for (int e = 0; e < 4; e++) {
-        if (!(m.edges & 1 << e) || !wall_at(s, p, e) || in_corner(s, p, e)) continue;
+        if (!(m.edges & 1 << e) || !wall_at(s, p, e) || in_corner(s, p, e) || !in_span(s, p, e)) continue;
         if (m.buttons) recheck_buttons();
         if (m.buttons || (m.press[e].arriving && GetTickCount() - m.press[e].arrival < GRACE_MS) || !edges_open())
             return;
@@ -445,6 +460,7 @@ static LRESULT CALLBACK mouse_hook(int code, WPARAM wp, LPARAM lp)
     if (!m.remote) {
         /* Never cross mid-drag: the button would stay down here and arrive up-only there. */
         if (btn) m.buttons = down ? m.buttons | 1 << btn : m.buttons & ~(1 << btn);
+        if (!m.buttons) m.drag_told = FALSE;
         else if (wp == WM_MOUSEMOVE && m.connected && (!m.raw_ok || m.abs_pointer || !m.raw_events)) {
             touch(e->pt);
             if (m.remote) return 1;
@@ -454,6 +470,9 @@ static LRESULT CALLBACK mouse_hook(int code, WPARAM wp, LPARAM lp)
     if (wp == WM_MOUSEMOVE) {
         int dx = e->pt.x - m.park.x, dy = e->pt.y - m.park.y;
         if (dx || dy) post(MSG_MOVE, (DWORD)(dx & 0xFFFF) | (DWORD)(dy & 0xFFFF) << 16);
+    } else if (btn == 1 && m.eat_up) { /* the drop already happened here: its release stays here */
+        m.eat_up = FALSE;
+        if (down) post(MSG_BUTTON, btn | down << 8);
     } else if (btn) {
         post(MSG_BUTTON, btn | down << 8);
     } else if (wp == WM_MOUSEWHEEL || wp == 0x020E /* WM_MOUSEHWHEEL, Vista+ */) {
@@ -568,6 +587,9 @@ static LRESULT CALLBACK key_hook(int code, WPARAM wp, LPARAM lp)
     }
     if (!m.remote) {
         m.passdown[vk] = !up;
+        /* Followed here, not read with GetKeyState: this thread's view of the toggles is not the desktop's.
+         * ponytail: one toggled by injected input (an on-screen keyboard) is missed until Nexus restarts */
+        if (vk == VK_SCROLL && !up && !repeat) m.scroll = !m.scroll, PostMessageW(m.ui, WM_INPUT_SCROLL, m.scroll, 0);
         return CallNextHookEx(NULL, code, wp, lp);
     }
     /* A key held here before crossing is released here too, or this PC would think it stuck. */
@@ -617,6 +639,8 @@ static DWORD WINAPI hook_thread(void *ready)
     SetWindowsHookExW(WH_MOUSE_LL, mouse_hook, inst, 0);
     SetWindowsHookExW(WH_KEYBOARD_LL, key_hook, inst, 0);
 
+    m.scroll = GetKeyState(VK_SCROLL) & 1;
+    if (m.scroll) PostMessageW(m.ui, WM_INPUT_SCROLL, TRUE, 0);
     MSG msg;
     PeekMessageW(&msg, NULL, 0, 0, PM_NOREMOVE); /* create the queue before saying ready */
     SetEvent((HANDLE)ready);
@@ -639,6 +663,9 @@ static DWORD WINAPI hook_thread(void *ready)
             GetCursorPos(&p);
             if (m.remote) go_home();
             else if (m.connected && !m.buttons) enter(p, TRUE, 0, (int)msg.wParam - 1);
+        } else if (msg.message == HT_DRAG_CROSS) {
+            POINT p = {(short)LOWORD(msg.lParam), (short)HIWORD(msg.lParam)};
+            if (!m.remote && m.connected) m.buttons = 0, m.drag_told = FALSE, enter(p, FALSE, (int)msg.wParam, -1), m.eat_up = TRUE;
         } else if (msg.message == HT_SHOW) {
             input_hide_pointer(FALSE);
         } else {
@@ -708,6 +735,124 @@ int input_pack(UINT type, LPARAM packed, unsigned char *o)
     case MSG_KEY: o[1] = (BYTE)p, o[2] = (BYTE)(p >> 8), o[3] = (BYTE)(p >> 16); return 4;
     }
     return 0;
+}
+
+/* ---- files dragged to an edge (main PC, UI thread) ----
+ * Explorer's drag runs in Explorer, so Nexus cannot ask it what it drags. A small window that takes drops
+ * appears under the pointer once a drag pushes on an edge; OLE then shows it the drag. Files: the button's
+ * release is played here, the drag drops on that window, the files go to the PC past the edge and input
+ * follows. Anything else: the window goes after a moment and the drag carries on as before. */
+
+static void mouse(DWORD flags, DWORD data);
+
+#define DROP_SIZE 24
+enum { TIMER_RELEASE = 1, TIMER_HIDE };
+
+static struct {
+    HWND ui, strip;
+    int edge;
+    POINT at;
+    BOOL files;
+} dr;
+
+static BOOL drag_files(IDataObject *d)
+{
+    FORMATETC f = {CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    return d && d->lpVtbl->QueryGetData(d, &f) == S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE dt_query(IDropTarget *t, REFIID id, void **out)
+{
+    if (IsEqualIID(id, &IID_IUnknown) || IsEqualIID(id, &IID_IDropTarget)) return *out = t, S_OK;
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE dt_ref(IDropTarget *t) { return (void)t, 1; } /* one static object */
+
+static HRESULT STDMETHODCALLTYPE dt_enter(IDropTarget *t, IDataObject *d, DWORD keys, POINTL pt, DWORD *effect)
+{
+    (void)t, (void)keys, (void)pt;
+    dr.files = drag_files(d);
+    *effect = dr.files ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+    if (dr.files) SetTimer(dr.strip, TIMER_RELEASE, 30, NULL); /* after OLE has heard this answer */
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE dt_over(IDropTarget *t, DWORD keys, POINTL pt, DWORD *effect)
+{
+    (void)t, (void)keys, (void)pt;
+    *effect = dr.files ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE dt_leave(IDropTarget *t) { return (void)t, S_OK; }
+
+static HRESULT STDMETHODCALLTYPE dt_drop(IDropTarget *t, IDataObject *d, DWORD keys, POINTL pt, DWORD *effect)
+{
+    FORMATETC f = {CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM s;
+    BOOL sent = FALSE;
+    (void)t, (void)keys, (void)pt;
+    KillTimer(dr.strip, TIMER_RELEASE);
+    ShowWindow(dr.strip, SW_HIDE);
+    if (dr.files && d->lpVtbl->GetData(d, &f, &s) == S_OK) {
+        sent = SendMessageW(dr.ui, WM_INPUT_DROP, dr.edge, (LPARAM)s.hGlobal) != 0; /* copies the paths */
+        ReleaseStgMedium(&s);
+    }
+    *effect = sent ? DROPEFFECT_COPY : DROPEFFECT_NONE; /* a copy even when Shift asked to move: nothing is deleted */
+    if (sent && m.thread) PostThreadMessageW(m.thread, HT_DRAG_CROSS, dr.edge, MAKELPARAM(dr.at.x, dr.at.y));
+    dr.files = FALSE;
+    return S_OK;
+}
+
+static IDropTargetVtbl dt_vtbl = {dt_query, dt_ref, dt_ref, dt_enter, dt_over, dt_leave, dt_drop};
+static IDropTarget dt = {&dt_vtbl};
+
+static LRESULT CALLBACK strip_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == WM_TIMER && wp == TIMER_RELEASE) {
+        KillTimer(w, TIMER_RELEASE);
+        mouse(MOUSEEVENTF_LEFTUP, 0); /* over this window: the drag drops here */
+        return 0;
+    }
+    if (msg == WM_TIMER && wp == TIMER_HIDE) { /* not files, or the hand went elsewhere */
+        KillTimer(w, TIMER_HIDE);
+        if (!dr.files) ShowWindow(w, SW_HIDE);
+        return 0;
+    }
+    return DefWindowProcW(w, msg, wp, lp);
+}
+
+void input_drop_init(HWND ui)
+{
+    HINSTANCE inst = GetModuleHandleW(NULL);
+    WNDCLASSW wc = {0};
+    wc.lpfnWndProc = strip_proc;
+    wc.hInstance = inst;
+    wc.lpszClassName = L"NexusDrop";
+    RegisterClassW(&wc);
+    dr.ui = ui;
+    HANDLE dpi = per_monitor_dpi(); /* in the hook's pixels */
+    dr.strip = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE, wc.lpszClassName, L"",
+                               WS_POPUP, 0, 0, DROP_SIZE, DROP_SIZE, NULL, NULL, inst, NULL);
+    restore_dpi(dpi);
+    SetLayeredWindowAttributes(dr.strip, 0, 1, LWA_ALPHA); /* invisible, still there for the drag */
+    RegisterDragDrop(dr.strip, &dt);
+}
+
+void input_drop_show(int x, int y, int edge)
+{
+    if (!dr.strip) return;
+    dr.edge = edge, dr.at.x = x, dr.at.y = y, dr.files = FALSE;
+    HANDLE dpi = per_monitor_dpi();
+    SetWindowPos(dr.strip, HWND_TOPMOST, x - DROP_SIZE / 2, y - DROP_SIZE / 2, DROP_SIZE, DROP_SIZE,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    /* The pointer rests against the wall: two moves so the drag looks again at what is under it. */
+    SetCursorPos(x - STEP_X[edge], y - STEP_Y[edge]);
+    SetCursorPos(x, y);
+    restore_dpi(dpi);
+    SetTimer(dr.strip, TIMER_HIDE, 1500, NULL);
 }
 
 /* ---- controlled PC ---- */

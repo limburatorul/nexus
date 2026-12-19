@@ -18,7 +18,11 @@ enum { MSG_HELLO = 1, MSG_PING, MSG_PONG, MSG_ENTER, MSG_LEAVE, MSG_MOVE, MSG_BU
        MSG_KEX /* handshake: ephemeral X25519 public key */, MSG_LOCKED /* controlled PC: its desktop is locked */,
        MSG_CLIP_BEGIN /* [format u8][size u32] */, MSG_CLIP_DATA, MSG_CLIP_END,
        /* 0.7 and later */
-       MSG_CHANNEL /* first message on each connection from the main PC: [CHAN_*] */ };
+       MSG_CHANNEL /* first message on each connection from the main PC: [CHAN_*] */,
+       /* 0.8 and later (files.c) */
+       MSG_FILE_CANCEL, MSG_FILE_RESUME, MSG_FILE_RESUME_AT,
+       MSG_MONITOR /* [input u8]: the shared monitor's input that shows the sender, 0: none */ };
+#define MSG_IS_FILE(t) (((t) >= MSG_FILE_BEGIN && (t) <= MSG_FILE_END) || ((t) >= MSG_FILE_CANCEL && (t) <= MSG_FILE_RESUME_AT))
 /* 0.7: files and the clipboard each have their own connection, so input never waits behind them. */
 enum { CHAN_INPUT, CHAN_FILES, CHAN_CLIP };
 enum { CLIP_TEXT = 1 /* UTF-8 */, CLIP_DIB /* CF_DIB: BITMAPINFOHEADER, colours, bits */ };

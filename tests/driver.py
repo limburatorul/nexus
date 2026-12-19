@@ -31,7 +31,8 @@ def key() -> bytes:
 
 class Machine:
     def __init__(self, host: str):
-        sock = socket.create_connection((host, CONTROL_PORT), timeout=10)
+        host, _, port = host.partition(":")  # "127.0.0.1:24821": a second instance on one PC ("nexus /test2")
+        sock = socket.create_connection((host, int(port or CONTROL_PORT)), timeout=10)
         self.link = link.Link(sock, True, key(), "driver", "test")
         self.name = self.link.peer
 

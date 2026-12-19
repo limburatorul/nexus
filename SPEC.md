@@ -120,6 +120,10 @@ absolute input on a 1.5 px grid, so the precision is ±1 px.
   link. The controlled PC accepts each connection on its own thread; a new input link replaces the old one. If one
   does not open, its kind goes on the input link, as before. The clipboard is sent on a thread of its own; a
   clipboard that reaches the main PC after input has moved on also goes on to the PC with input.
+- **0.8**, only to a PC whose HELLO says ≥ 0.8: `FILE_CANCEL 27`, `FILE_RESUME 28` [batch id u32], `FILE_RESUME_AT 29`
+  [id u32][state u8][offset u64][relative path] (files, below) and `MONITOR 30` [input u8] (the shared monitor, below).
+  `FILE_BEGIN` gets a fourth field, [batch id u32], so it is 17 bytes; an older PC still gets 13. Either end takes the
+  file messages on the files connection or the input link alike.
 
 **Sound (controlled → main):**
 - Vista and later: WASAPI loopback, that is exactly what plays on the default output.
@@ -154,6 +158,32 @@ them wherever you want.
   cancels the batch, and a folder left empty is deleted.
 - There is no size limit; the receiver only refuses a batch that does not fit on its disk. Junctions are not followed.
   A locked file is skipped. While a transfer is running, a new copy stays where it is.
+- **0.8:** the Files page shows a progress bar and **Cancel the copy** (the tray menu too); a cancel on either end
+  sends `FILE_CANCEL` and both stop, keeping what arrived. A link that drops mid-copy no longer ends it: the receiver
+  keeps its folder and its half-written file, the sender waits up to 2 minutes for the files connection to come back
+  and asks `FILE_RESUME`; the receiver answers with the last item it has and how much of it, and the copy carries on
+  from there. Items are found again by their path, so a file skipped as locked the first time changes nothing. An
+  unknown batch is answered "lost" and the sender starts it again. There is no checksum: each frame is authenticated
+  (Poly1305), so a byte changed on the way ends the link instead of reaching the disk.
+- **0.8, dragging:** a file dragged in Explorer that pushes against an edge leading to a connected PC crosses with it.
+  The hook thread tells the UI thread; a small invisible window that takes drops (`RegisterDragDrop`) appears under
+  the pointer, OLE shows it the drag, and when the drag carries files (`CF_HDROP`) Nexus plays the button's release
+  there so the drag drops on it. The files go as a copy (never a move), input crosses, and the real release, which
+  arrives over there, is not sent. Any other drag (a window, text) carries on as before. The files land in
+  `Nexus Received` and on the clipboard, as copied ones do.
+
+**Shared monitor (0.8, `monitor_*` in `src/nexus.c`):** one monitor cabled to two PCs follows input through DDC/CI
+(VCP `0x60`, input source; `dxva2.dll`, Vista and later, looked up at run time). **Detect** on the Crossing page reads
+the input of the monitor the Nexus window is on, which is this PC's; it is saved as `monitor` (`\\.\DISPLAYn`) and
+`monitor_input` and sent to the other PCs as `MONITOR`. When input moves, the PC it leaves switches the monitor to
+the input of the PC it goes to (a monitor surely listens on the input it shows), and the other PC asks for the same.
+Idea from Deskflow DDC.
+
+**Scroll Lock (0.8):** while its light is on the main PC's edges hold, as in Synergy, Input Leap and Deskflow; the
+switch and jump keys still work. **Half an edge (0.8):** per PC beside this one, its edge can cross along its whole
+length, the first half or the second half (`span` in `nexus.ini`); the rest holds like an edge with no PC. **Sleep
+(0.8):** on `PBT_APMRESUMEAUTOMATIC` every link is dialled again at once instead of waiting for a socket timeout.
+
 
 ## Stages (each is tested before the next)
 1. **M0** ✅ Toolchain + skeleton: `nexus.exe` with a window and tray, a single instance, an NSIS installer, an XP-compatible build that is checked (`tools/check_xp_imports.py`).
@@ -194,7 +224,14 @@ them wherever you want.
    + `.py` (walls, corners, resistance, fading, grace), `tests/link_test.c` + `.py` (X25519, 0.4 compatibility, the
    clipboard's pieces, DIB validation), `tests/driver.py run` (200 KB of text and a 640×480 picture both ways,
    forward secrecy) and `tests/driver.py beat` (a frozen VM: input home in about 2 s).
-11. **Next (planned, not in 0.5):**
+11. **0.8** (ideas from Deskflow, Input Leap, Deskflow DDC, Cursr, Oink): Scroll Lock holds the edges, links start
+   again after sleep, file copies with progress, Cancel and carrying on after a dropped link, the shared monitor's
+   input follows input (DDC/CI), half an edge per PC, files dragged across an edge. Tests: `tests/edge_test.c` (half
+   an edge); two test instances on one PC (`nexus /test` and `nexus /test2`, its commands on port 24821): 800 MB with
+   the link dropped at 30 % arrives whole, a cancel on the receiver stops the sender, `MONITOR` reaches the other PC,
+   links come back after a wake; with a 0.7 PC, 20 MB each way as before. Not tested: Scroll Lock, dragging and the
+   half edge with real hooks, and switching a real monitor's input (Detect's read was checked on one monitor).
+12. **Next (planned):**
    - **Pairing with a 6-digit code** instead of the shared password: the controlled PC shows a code valid for one
      minute, once; the main PC types it in; a PAKE (CPace over TweetNaCl's X25519, with elligator2 + HKDF written over
      SHA-512, following Beamer's `PAIRING.md` and test vectors) gives each main PC its own token, saved in the ini next
@@ -211,6 +248,11 @@ them wherever you want.
 - Beamer's graphical effects.
 
 ## Known limitations
+- 0.8's additions are on Windows only; the Linux version is still 0.7 and gets none of the new messages.
+- The shared monitor follows input between this PC and one other; with three PCs on one monitor a hop between two
+  controlled PCs is not followed. Before Vista there is no DDC/CI.
+- Dragged files land in `Nexus Received` and on the clipboard, not where the button is released over there.
+- Scroll Lock is followed from the keyboard hook; one toggled by an on-screen keyboard is missed until Nexus restarts.
 - On a controlled PC with Vista or later, input does not reach windows started as administrator (UIPI) while Nexus
   runs unelevated. The way round it: start it elevated through Task Scheduler at sign-in.
 - A Linux main PC on Wayland: no shortcut to cross (there is no global key hook); input crosses through the edge

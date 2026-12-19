@@ -351,3 +351,13 @@ comctl32.dll!initcommoncontrols
 gdiplus.dll!gdipaddpathline
 kernel32.dll!getsystemtime
 kernel32.dll!movefilew
+# 0.8.0: MSDN minimum client Windows 2000/XP
+kernel32.dll!resetevent
+kernel32.dll!setendoffile
+kernel32.dll!setfilepointerex
+user32.dll!getkeystate
+msvcrt.dll!wcsncmp
+# 0.8.0: OLE drag and drop, Windows 2000/XP
+ole32.dll!oleinitialize
+ole32.dll!registerdragdrop
+ole32.dll!releasestgmedium

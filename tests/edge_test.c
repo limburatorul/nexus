@@ -94,6 +94,16 @@ int main(void)
     assert(press_feed(&pr, FALSE, -4, t + 10, 0) == PRESS_PASS);
     assert(press_feed(&pr, TRUE, 1, t + 20, 0) == PRESS_CROSS);
 
+    /* 0.8: half an edge crosses, the other half holds. The 1080p screen's right edge, 0..1080. */
+    assert(in_span(&s, pt(5759, 100), EDGE_RIGHT) && in_span(&s, pt(5759, 1000), EDGE_RIGHT)); /* whole by default */
+    m.cfg.span[EDGE_RIGHT] = SPAN_FIRST;
+    assert(in_span(&s, pt(5759, 100), EDGE_RIGHT) && !in_span(&s, pt(5759, 1000), EDGE_RIGHT));
+    m.cfg.span[EDGE_RIGHT] = SPAN_SECOND;
+    assert(!in_span(&s, pt(5759, 100), EDGE_RIGHT) && in_span(&s, pt(5759, 1000), EDGE_RIGHT));
+    /* The 4K's own wall below the 1080p screen counts along its own stretch, 1080..2160. */
+    assert(!in_span(&s, pt(3839, 1200), EDGE_RIGHT) && in_span(&s, pt(3839, 2100), EDGE_RIGHT));
+    m.cfg.span[EDGE_RIGHT] = SPAN_WHOLE;
+
     puts("edge_test: ok");
     return 0;
 }
