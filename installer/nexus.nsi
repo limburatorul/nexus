@@ -6,6 +6,10 @@ Unicode true
 
 Name "Nexus"
 OutFile "..\build\Nexus-Setup-${VERSION}.exe"
+!ifdef SIGN
+  !finalize 'powershell -NoProfile -ExecutionPolicy Bypass -File "${SIGN}" "%1"' = 0
+  !uninstfinalize 'powershell -NoProfile -ExecutionPolicy Bypass -File "${SIGN}" "%1"' = 0
+!endif
 ; The studio's one folder for programs. This 32-bit installer sets the 64-bit one in .onInit.
 InstallDir "$PROGRAMFILES\ProtagonistLabs\Nexus"
 RequestExecutionLevel admin

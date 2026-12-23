@@ -29,7 +29,13 @@ build\edge_test.exe || exit /b 1
 
 python tools\check_xp_imports.py build\nexus.exe || exit /b 1
 
+rem Signed with the studio's certificate; a checkout without the tools folder beside it (GitHub's runner) builds unsigned.
+set "SIGN=%~dp0..\tools\sign.ps1"
+set "NSISSIGN="
+if exist "%SIGN%" (powershell -NoProfile -ExecutionPolicy Bypass -File "%SIGN%" "%~dp0build\nexus.exe" || exit /b 1)
+if exist "%SIGN%" set NSISSIGN="/DSIGN=%SIGN%"
+
 set "NSIS=%ProgramFiles(x86)%\NSIS\makensis.exe"
 if not exist "%NSIS%" set "NSIS=makensis"
-"%NSIS%" /V2 /DVERSION=%VERSION% installer\nexus.nsi || exit /b 1
+"%NSIS%" /V2 /DVERSION=%VERSION% %NSISSIGN% installer\nexus.nsi || exit /b 1
 echo Built build\nexus.exe and build\Nexus-Setup-%VERSION%.exe

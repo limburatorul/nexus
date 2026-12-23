@@ -1,4 +1,4 @@
-# Pushing a tag vX.Y.Z (matching VERSION) builds Nexus-Setup-X.Y.Z.exe and publishes it as a release,
+# Pushing a tag vX.Y.Z (matching VERSION) builds and tests Nexus, then publishes the signed Nexus-Setup-X.Y.Z.exe,
 # which is where Nexus looks for updates.
 name: release
 on:
@@ -34,10 +34,28 @@ jobs:
         shell: cmd
         run: build.bat
 
+      # The code-signing key stays with its owner, so this runner can't sign. The installer is built and signed on the
+      # studio PC (build.bat) and waits in a draft release, made before the tag is pushed:
+      #   gh release create vX.Y.Z --draft --title "..." build/Nexus-Setup-X.Y.Z.exe
+      - name: Take the signed installer from the draft release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --pattern "*.exe" --dir signed
+          if ($LASTEXITCODE) { throw "no draft release with a signed installer for $env:GITHUB_REF_NAME" }
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          foreach ($exe in Get-ChildItem signed/*.exe) {
+            $s = Get-AuthenticodeSignature $exe.FullName
+            if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notlike 'CN=Bogdan Tucu,*') { throw "$($exe.Name) is not signed: $($s.Status)" }
+            if ($exe.Name -notlike "*$version*") { throw "$($exe.Name) is not version $version" }
+          }
+
       - name: Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $v = (Get-Content VERSION -Raw).Trim()
-          gh release create "${{ github.ref_name }}" "build/Nexus-Setup-$v.exe" --title "Nexus $v" --generate-notes
+          $notes = gh api "repos/$env:GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="${{ github.ref_name }}" -q .body | Out-String
+          gh release edit "${{ github.ref_name }}" --draft=false --title "Nexus $v" --notes $notes
