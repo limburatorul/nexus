@@ -11,6 +11,8 @@ from one to the next as it does between the monitors of one PC.
 
 ## What's new in 0.8
 
+- **An update leaves Nexus as it was** (0.8.3, 26 December 2026): its window comes back if it was open, only the icon
+  by the clock if it was in the tray, and nothing if Nexus was closed.
 - **Updates wait for you** (0.8.2). A new version downloads by itself, is checked against what GitHub published, and
   shows as a small bar at the bottom of the window: **Install and restart** or **Later**, with **Install** in
   the tray menu too. No popup lands on top of your work. Nothing is installed on any PC until you press the button, so a live

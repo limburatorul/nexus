@@ -28,6 +28,20 @@ BrandingText "Nexus ${VERSION}"
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
+; How Nexus was before an update closed it: "" not running, "tray" its window hidden, "open" shown or minimized.
+Var Was
+!macro NoteNexus
+  StrCpy $Was ""
+  FindWindow $0 "NexusWnd"
+  ${If} $0 <> 0
+    StrCpy $Was "tray"
+    System::Call 'user32::IsWindowVisible(p r0) i .r1'
+    ${If} $1 <> 0
+      StrCpy $Was "open"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 ; A running Nexus holds the exe open; ask it to quit (WM_APP + 2) before replacing or removing it.
 !macro CloseNexus
   FindWindow $0 "NexusWnd"
@@ -44,6 +58,7 @@ Function .onInit
 FunctionEnd
 
 Section "Nexus"
+  !insertmacro NoteNexus
   !insertmacro CloseNexus
   SetShellVarContext all
   ; Before 0.6.1 Nexus lived in its own folder; the shortcut, autostart and uninstall entries below are simply rewritten.
@@ -93,15 +108,23 @@ Section "Nexus"
   WriteRegDWORD HKLM "${UNINST}" "NoRepair" 1
 SectionEnd
 
-; An update runs this installer with /S from Nexus, which it closed, or from Launchpad: start Nexus again. This installer is
-; elevated and Exec would pass that on, so explorer.exe starts it as the user, through a shortcut because it passes no
-; arguments. XP has no elevation.
+; An update runs this installer with /S, from Nexus or from Launchpad: it leaves Nexus as it was. A window that was open
+; opens again, one hidden in the tray goes back there, a closed Nexus stays closed. This installer is elevated and Exec
+; would pass that on, so explorer.exe starts it as the user, the tray through a shortcut because it passes no arguments.
+; XP has no elevation.
 Function .onInstSuccess
   ${If} ${Silent}
-    ${If} ${AtLeastWinVista}
-      Exec '"$WINDIR\explorer.exe" "$INSTDIR\Nexus tray.lnk"'
+  ${AndIf} $Was != ""
+    ${IfNot} ${AtLeastWinVista}
+      ${If} $Was == "open"
+        Exec '"$INSTDIR\nexus.exe"'
+      ${Else}
+        Exec '"$INSTDIR\nexus.exe" /tray'
+      ${EndIf}
+    ${ElseIf} $Was == "open"
+      Exec '"$WINDIR\explorer.exe" "$INSTDIR\nexus.exe"'
     ${Else}
-      Exec '"$INSTDIR\nexus.exe" /tray'
+      Exec '"$WINDIR\explorer.exe" "$INSTDIR\Nexus tray.lnk"'
     ${EndIf}
   ${EndIf}
 FunctionEnd
