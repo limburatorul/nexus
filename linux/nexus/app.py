@@ -926,6 +926,13 @@ class Window(QWidget):
         QScrollBar::handle:vertical:hover {{ background: {p['ink3']}; }}
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
         QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
+        QDialog {{ background: {p['panel']}; }}
+        QToolTip {{ background: {p['well']}; color: {p['ink']}; border: 1px solid {p['edge']}; padding: 6px 8px; }}
+        QMenu {{ background: {p['panel']}; border: 1px solid {p['edge']}; padding: 4px; }}
+        QMenu::item {{ padding: 6px 24px; border-radius: 6px; }}
+        QMenu::item:selected {{ background: {p['well']}; }}
+        QMenu::item:disabled {{ color: {p['ink3']}; }}
+        QMenu::separator {{ height: 1px; background: {p['rule']}; margin: 6px 12px; }}
         """
 
     def _label(self, text="", name="body", wrap=True) -> QLabel:

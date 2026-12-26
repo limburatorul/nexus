@@ -11,6 +11,10 @@ from one to the next as it does between the monitors of one PC.
 
 ## What's new in 0.8
 
+- **Updates wait for you** (0.8.2). A new version downloads by itself, is checked against what GitHub published, and
+  shows as a small bar at the bottom of the window: **Install and restart** or **Later**, with **Install** in
+  the tray menu too. No popup lands on top of your work. Nothing is installed on any PC until you press the button, so a live
+  connection is never cut behind your back. Notices, About and the menus now wear Nexus's own look.
 - **Drag files across.** A file dragged in Explorer to an edge with a PC past it crosses with you, and lands there in
   `Nexus Received` and on the clipboard.
 - **File copies you can follow and stop:** a progress bar and **Cancel the copy** on the Files page and in the tray. A

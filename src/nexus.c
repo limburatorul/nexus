@@ -6,6 +6,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <commctrl.h>
+#include <oleacc.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,6 +48,10 @@
 #define TIMER_NUDGE_FRAME 4 /* its frames, for the 700 ms it lasts */
 #define NUDGE_MS 700
 #define WM_SCROLL_TO (WM_APP + 9) /* a control got the focus: scroll it into view */
+#define TIMER_NOTICE 5 /* notices held back by a full-screen game: asked again each minute */
+#define NOTICE_MS 20000
+#define TIMER_AGAIN 6 /* a while after the installer was sent: a PC still behind is offered it again */
+#define AGAIN_MS 60000
 
 enum { ID_TRAY_OPEN = 1, ID_TRAY_QUIT, ID_TRAY_SEND, ID_TRAY_PAUSE, ID_TRAY_LOGS, ID_TRAY_ABOUT, ID_TRAY_CANCEL, ID_TRAY_WAKE0,
        ID_TRAY_WAKE3 = ID_TRAY_WAKE0 + MAX_PEERS - 1,
@@ -57,7 +62,8 @@ enum { ID_TRAY_OPEN = 1, ID_TRAY_QUIT, ID_TRAY_SEND, ID_TRAY_PAUSE, ID_TRAY_LOGS
        ID_RES0, ID_RES3 = ID_RES0 + 3, /* edge resistance: touch, light, normal, firm */
        ID_PAUSE, ID_FULLSCREEN, ID_HIDE_POINTER, ID_LOGS, ID_PIZZA, ID_SWITCH_KEY, ID_STYLE_TAP, ID_STYLE_HOLD,
        ID_JUMP0, ID_JUMP3 = ID_JUMP0 + MAX_PEERS - 1, ID_WAKE0, ID_WAKE3 = ID_WAKE0 + MAX_PEERS - 1, ID_FILES_CANCEL, ID_MONITOR,
-       ID_SPAN0, ID_SPAN3 = ID_SPAN0 + MAX_PEERS - 1 };
+       ID_SPAN0, ID_SPAN3 = ID_SPAN0 + MAX_PEERS - 1, ID_NOTE_OK,
+       ID_BAR_TITLE, ID_BAR_NOTE, ID_BAR_INSTALL, ID_BAR_LATER };
 enum { K_NAV, K_OUTLINE, K_LINK, K_SEGMENT, K_TILE, K_TOGGLE };
 static const int RESISTANCE[] = {0, 60, DEFAULT_RESISTANCE, 240}; /* px, for ID_RES0.. */
 enum { ROLE_MAIN, ROLE_CONTROLLED };
@@ -160,7 +166,7 @@ static struct {
     RECT map_rc; /* the map on the Crossing page */
     int drag;    /* the tile being dragged, -1 for none */
     POINT grab;  /* where in that tile it was grabbed */
-    WNDPROC button_proc;
+    WNDPROC button_proc, edit_proc;
     NOTIFYICONDATAW tray;
     UINT taskbar_created;
     const Palette *p;
@@ -214,9 +220,14 @@ static struct {
     int target;  /* main: the PC with input, -1 while it is here */
     int last;    /* main: the PC input went to last, for the shortcut and for sound */
     wchar_t files_note[256]; /* the latest transfer, for the Files page */
-    char update_version[16]; /* a newer Nexus downloaded and ready to install */
+    Installer offer; /* the latest release's installer, downloaded and checked; version "": none yet */
     wchar_t update_note[256];
-    BOOL installing; /* the update goes to the controlled PC first, then this one installs */
+    BOOL installing; /* the update goes to the controlled PCs first, then this one installs */
+    int pushed;      /* the PCs it was sent to since they connected, one bit each */
+    HWND about, tips;
+    HWND bar_title, bar_note, bar_install, bar_later; /* the downloaded update, at the bottom of the sidebar */
+    char later[16]; /* "Later" folded the bar for this version into one line */
+    BOOL kept;      /* the setup ended and nothing was installed: said in the bar */
 } g;
 
 static int S(int px) { return MulDiv(px, g.dpi, 96); }
@@ -227,6 +238,13 @@ static void move_peer(int pc, int x, int y);
 static const wchar_t *input_name(int v);
 static int edge_toward(int pc);
 static void go_home(void);
+static void show_window(void);
+static void install_update(void);
+static void refresh(void);
+static BOOL bar_shown(void);
+static HWND popup(const wchar_t *caption, const wchar_t *head, const wchar_t *body, const wchar_t *primary, int primary_id,
+                  const wchar_t *other, int other_id, BOOL is_notice);
+static void notice(const wchar_t *head, const wchar_t *body);
 static int cell_w, cell_h; /* a map cell, set by layout() */
 
 static const int SIDEBAR = 232, FOOTER = 76, NAV_H = 44, STATUS_H = 148;
@@ -1013,6 +1031,14 @@ static void apply_theme(void)
         }
         FreeLibrary(dwm);
     }
+    if (g.tips) { /* no manifest, so comctl32 takes these colours */
+        SendMessageW(g.tips, TTM_SETTIPBKCOLOR, g.p->well, 0);
+        SendMessageW(g.tips, TTM_SETTIPTEXTCOLOR, g.p->ink, 0);
+        SendMessageW(g.tips, WM_SETFONT, (WPARAM)g.body, 0);
+        RECT margin = {S(8), S(5), S(8), S(5)};
+        SendMessageW(g.tips, TTM_SETMARGIN, 0, (LPARAM)&margin);
+        SendMessageW(g.tips, TTM_SETMAXTIPWIDTH, 0, S(320));
+    }
     redraw(NULL);
 }
 
@@ -1091,18 +1117,13 @@ static void status_text(void)
     Shell_NotifyIconW(NIM_MODIFY, &g.tray);
 }
 
-/* A notification from the tray icon (a balloon on XP and 7, a toast on 10 and 11); it goes in the log too. */
+/* A notice in Nexus's own look; it goes in the log too. */
 static void notify(const wchar_t *title, const wchar_t *text)
 {
     char t[300];
     WideCharToMultiByte(CP_UTF8, 0, text, -1, t, sizeof t, NULL, NULL);
     log_line("notice: %s", t);
-    g.tray.uFlags = NIF_INFO;
-    lstrcpynW(g.tray.szInfoTitle, title, 64);
-    lstrcpynW(g.tray.szInfo, text, 256);
-    g.tray.dwInfoFlags = NIIF_INFO;
-    g.tray.uTimeout = 10000;
-    Shell_NotifyIconW(NIM_MODIFY, &g.tray);
+    notice(title, text);
 }
 
 /* The app icon with a coloured dot in its corner (NO_FILL: as it is). */
@@ -1358,6 +1379,7 @@ static void draw_icon(HDC dc, int page, int x, int y, COLORREF c)
 
 /* ---- owner-drawn controls: real BUTTON/STATIC controls, so Tab, Space and screen readers work ---- */
 
+static LRESULT CALLBACK edit_proc(HWND w, UINT m, WPARAM wp, LPARAM lp);
 static LRESULT CALLBACK button_proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
 {
     int id = GetDlgCtrlID(w);
@@ -1415,10 +1437,9 @@ static LRESULT CALLBACK button_proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
 /* A hint shown while the pointer rests on a control. */
 static void add_tooltip(HWND control, const wchar_t *hint)
 {
-    static HWND tips;
-    if (!tips) {
+    if (!g.tips) {
         InitCommonControls();
-        tips = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL, WS_POPUP | TTS_ALWAYSTIP, 0, 0, 0, 0, g.wnd, NULL, g.inst, NULL);
+        g.tips = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL, WS_POPUP | TTS_ALWAYSTIP, 0, 0, 0, 0, g.wnd, NULL, g.inst, NULL);
     }
     TOOLINFOW t = {0};
     t.cbSize = TTTOOLINFOW_V1_SIZE; /* the size XP without a manifest understands */
@@ -1426,17 +1447,19 @@ static void add_tooltip(HWND control, const wchar_t *hint)
     t.hwnd = g.wnd;
     t.uId = (UINT_PTR)control;
     t.lpszText = (wchar_t *)hint;
-    SendMessageW(tips, TTM_ADDTOOLW, 0, (LPARAM)&t);
+    SendMessageW(g.tips, TTM_ADDTOOLW, 0, (LPARAM)&t);
 }
 
-static HWND add_button(const wchar_t *label, int id, int kind)
+static HWND add_button_to(HWND parent, const wchar_t *label, int id, int kind)
 {
-    HWND b = CreateWindowW(L"BUTTON", label, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 0, 0, g.wnd,
+    HWND b = CreateWindowW(L"BUTTON", label, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 0, 0, parent,
                            (HMENU)(INT_PTR)id, g.inst, NULL);
     SetWindowLongPtrW(b, GWLP_USERDATA, kind);
     g.button_proc = (WNDPROC)SetWindowLongPtrW(b, GWLP_WNDPROC, (LONG_PTR)button_proc);
     return b;
 }
+
+static HWND add_button(const wchar_t *label, int id, int kind) { return add_button_to(g.wnd, label, id, kind); }
 
 /* A field: an owner-drawn STATIC as its label (screen readers name the edit after it) and the edit. */
 static HWND add_field(const wchar_t *label, int label_id, int id, DWORD style, HWND *label_wnd)
@@ -1447,11 +1470,13 @@ static HWND add_field(const wchar_t *label, int label_id, int id, DWORD style, H
                            (HMENU)(INT_PTR)id, g.inst, NULL);
     SendMessageW(e, WM_SETFONT, (WPARAM)g.body, 0);
     SendMessageW(e, EM_LIMITTEXT, 120, 0);
+    g.edit_proc = (WNDPROC)SetWindowLongPtrW(e, GWLP_WNDPROC, (LONG_PTR)edit_proc);
     return e;
 }
 
 static BOOL is_selected(int id)
 {
+    if (id == IDOK || id == ID_BAR_INSTALL) return TRUE; /* the main button is filled */
     if (id == ID_ROLE0 || id == ID_ROLE1) return id - ID_ROLE0 == g.cfg.role;
     if (id >= ID_RES0 && id <= ID_RES3) return RESISTANCE[id - ID_RES0] == g.cfg.resistance;
     if (id == ID_STYLE_TAP || id == ID_STYLE_HOLD) return (id == ID_STYLE_HOLD) == g.cfg.switch_hold;
@@ -1466,8 +1491,8 @@ static void draw_control(const DRAWITEMSTRUCT *d)
     const Palette *p = g.p;
     RECT r = d->rcItem;
     int w = r.right, h = r.bottom;
-    wchar_t label[64];
-    GetWindowTextW(d->hwndItem, label, 64);
+    wchar_t label[200];
+    GetWindowTextW(d->hwndItem, label, 200);
     wchar_t *state = wcschr(label, L'\t'); /* "Pause crossing\ton": the state is for screen readers, not drawn */
     if (state) *state = 0;
 
@@ -1476,7 +1501,13 @@ static void draw_control(const DRAWITEMSTRUCT *d)
     HBITMAP bmp = CreateCompatibleBitmap(d->hDC, w, h);
     HGDIOBJ old = SelectObject(dc, bmp);
 
-    if (d->CtlType == ODT_STATIC) { /* field label inside the module */
+    if (d->CtlID == ID_BAR_TITLE) {
+        fill(dc, &r, p->ground);
+        text(dc, label, r, g.button, p->ink, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+    } else if (d->CtlID == ID_BAR_NOTE) { /* two lines at most */
+        fill(dc, &r, p->ground);
+        text(dc, label, r, g.small, p->ink2, DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS);
+    } else if (d->CtlType == ODT_STATIC) { /* field label inside the module */
         fill(dc, &r, p->panel);
         text(dc, label, r, g.button, p->ink2, DT_SINGLELINE | DT_VCENTER);
     } else {
@@ -1485,7 +1516,7 @@ static void draw_control(const DRAWITEMSTRUCT *d)
         BOOL focus = (d->itemState & ODS_FOCUS) && !(d->itemState & ODS_NOFOCUSRECT);
         BOOL in_module = kind == K_SEGMENT || kind == K_TILE || kind == K_TOGGLE || d->CtlID == ID_SETUP ||
                          (d->CtlID >= ID_FOUND0 && d->CtlID <= ID_FOUND3) || (d->CtlID >= ID_JUMP0 && d->CtlID <= ID_WAKE3) ||
-                         d->CtlID == ID_SWITCH_KEY;
+                         d->CtlID == ID_SWITCH_KEY || d->CtlID == IDOK || d->CtlID == ID_NOTE_OK;
         COLORREF bg = in_module ? p->panel : p->ground;
         fill(dc, &r, bg);
         if (kind == K_NAV) {
@@ -1583,6 +1614,34 @@ static int add_text(int x, int y, int w, const wchar_t *s, HFONT f, int c)
     int h = text_height(lay_dc, s, w, f);
     add_label(L_TEXT, x, y, w, h, s, f, c, NULL);
     return y + h;
+}
+
+/* A connected controlled PC with an older Nexus than the installer at hand, not sent it yet. */
+static BOOL behind(int i)
+{
+    const Peer *p = &g.peer[i];
+    return p->addr[0] && up(i) && p->version[0] && !(g.pushed >> i & 1) && version_cmp(p->version, g.offer.version) < 0;
+}
+
+/* What the sidebar button and the tray menu offer until it is done; NULL: nothing waits. */
+static const wchar_t *offer_label(void)
+{
+    static wchar_t label[48];
+    if (!g.offer.version[0] || g.cfg.role != ROLE_MAIN || g.installing) return NULL;
+    if (version_cmp(g.offer.version, NEXUS_VERSION) > 0) {
+        _snwprintf(label, 48, L"Install Nexus %hs", g.offer.version);
+        label[47] = 0;
+        return label;
+    }
+    for (int i = 0; i < MAX_PEERS; i++)
+        if (behind(i)) return L"Update the other PC";
+    return NULL;
+}
+
+static BOOL bar_shown(void)
+{
+    return offer_label() && version_cmp(g.offer.version, NEXUS_VERSION) > 0 &&
+           (g.kept || strcmp(g.later, g.offer.version));
 }
 
 static int view_bottom; /* the footer's top: page controls below it are cut off there */
@@ -1701,20 +1760,39 @@ static void layout_page(void)
         MoveWindow(g.nav[i], S(16), top + i * S(NAV_H + 2), S(SIDEBAR - 32), S(NAV_H), TRUE);
     int fy = c.bottom - S(FOOTER);
     view_bottom = fy;
-    MoveWindow(g.site, S(28), fy - S(44), S(SIDEBAR - 56), S(28), TRUE);
-    MoveWindow(g.logs, S(28), fy - S(100), S(SIDEBAR - 56), S(28), TRUE);
+    BOOL bar = bar_shown();
+    int up = offer_label() && !bar ? S(24) : 0; /* the folded update line goes under everything else */
+    MoveWindow(g.site, S(28), fy - S(44) - up, S(SIDEBAR - 56), S(28), TRUE);
+    MoveWindow(g.logs, S(28), fy - S(100) - up, S(SIDEBAR - 56), S(28), TRUE);
     { /* 6% larger than the button it draws, room for the nudge */
         int pw = S(SIDEBAR - 56) * 106 / 100, ph = S(28) * 106 / 100;
-        MoveWindow(g.pizza, S(28) - (pw - S(SIDEBAR - 56)) / 2, fy - S(130) - (ph - S(28)) / 2, pw, ph, TRUE);
+        MoveWindow(g.pizza, S(28) - (pw - S(SIDEBAR - 56)) / 2, fy - S(130) - up - (ph - S(28)) / 2, pw, ph, TRUE);
     }
-    if (g.update_version[0] && g.cfg.role == ROLE_MAIN && !g.installing) {
-        wchar_t label[48];
-        _snwprintf(label, 48, L"Install Nexus %hs", g.update_version);
-        label[47] = 0;
-        SetWindowTextW(g.update, label);
-        place(g.update, S(28), fy - S(160), S(SIDEBAR - 56), S(28));
+    if (offer_label() && !bar) {
+        SetWindowTextW(g.update, offer_label());
+        place(g.update, S(28), fy - S(30), S(SIDEBAR - 56), S(24));
     } else {
         ShowWindow(g.update, SW_HIDE);
+    }
+    /* A downloaded update: a small bar in the place of the sidebar's extras, until "Later". */
+    ShowWindow(g.pizza, bar ? SW_HIDE : SW_SHOW);
+    ShowWindow(g.logs, bar ? SW_HIDE : SW_SHOW);
+    ShowWindow(g.site, bar ? SW_HIDE : SW_SHOW);
+    if (bar) {
+        wchar_t title[64];
+        _snwprintf(title, 64, L"Version %hs is ready", g.offer.version);
+        title[63] = 0;
+        SetWindowTextW(g.bar_title, g.kept ? L"Update not installed" : title);
+        SetWindowTextW(g.bar_note, g.kept ? L"Nexus keeps running. Install it when you like." : g.offer.note);
+        place(g.bar_title, S(28), fy - S(122), S(SIDEBAR - 44), S(20));
+        place(g.bar_note, S(28), fy - S(98), S(SIDEBAR - 44), S(36));
+        place(g.bar_install, S(28), fy - S(52), S(140), S(34));
+        place(g.bar_later, S(178), fy - S(52), S(44), S(34));
+    } else {
+        ShowWindow(g.bar_title, SW_HIDE);
+        ShowWindow(g.bar_note, SW_HIDE);
+        ShowWindow(g.bar_install, SW_HIDE);
+        ShowWindow(g.bar_later, SW_HIDE);
     }
     MoveWindow(g.quit, c.right - S(28) - S(140), fy + (S(FOOTER) - S(40)) / 2, S(140), S(40), TRUE);
 
@@ -2109,8 +2187,13 @@ static void render(HDC dc, RECT c)
     SetRect(&r, S(50), S(106), S(SIDEBAR - 16), S(130));
     text(dc, rtt, r, g.body, p->ink2, DT_SINGLELINE | DT_VCENTER);
 
-    SetRect(&r, S(28), fy - S(72), S(SIDEBAR - 16), fy - S(46));
-    text(dc, L"Nexus " WIDEN(NEXUS_VERSION), r, g.small, p->ink3, DT_SINGLELINE | DT_VCENTER);
+    if (bar_shown()) {
+        SetRect(&r, S(16), fy - S(134), S(SIDEBAR - 16), fy - S(134) + 1), fill(dc, &r, p->rule);
+    } else {
+        int up = offer_label() ? S(24) : 0;
+        SetRect(&r, S(28), fy - S(72) - up, S(SIDEBAR - 16), fy - S(46) - up);
+        text(dc, L"Nexus " WIDEN(NEXUS_VERSION), r, g.small, p->ink3, DT_SINGLELINE | DT_VCENTER);
+    }
 
     /* Page */
     SetRect(&r, g.desc_rc.left, S(40) - g.scroll, g.desc_rc.right, S(80) - g.scroll);
@@ -2481,11 +2564,409 @@ static void monitor_follow(void)
 
 static void about(void)
 {
-    MessageBoxW(g.wnd,
-                L"Nexus " WIDEN(NEXUS_VERSION) L"\n\nOne keyboard, mouse and sound for PCs from Windows XP to 11 and "
-                L"Linux.\n\n" SITE_URL L"\n\nGPL-3.0-or-later. The look and much of the crossing logic come from Beamer "
-                L"by Toby George Read Kalkman (GPL-3.0); the fonts are Hanken Grotesk and B612 Mono (SIL OFL).",
-                L"About Nexus", MB_OK | MB_ICONINFORMATION);
+    if (!g.about)
+        g.about = popup(L"About Nexus", L"Nexus " WIDEN(NEXUS_VERSION),
+                        L"One keyboard, mouse and sound for PCs from Windows XP to 11 and Linux.\n\n" SITE_URL
+                        L"\n\nGPL-3.0-or-later. The look and much of the crossing logic come from Beamer by Toby George "
+                        L"Read Kalkman (GPL-3.0); the fonts are Hanken Grotesk and B612 Mono (SIL OFL).",
+                        L"OK", IDOK, NULL, 0, FALSE);
+    ShowWindow(g.about, SW_SHOW);
+    SetForegroundWindow(g.about);
+    SetFocus(GetDlgItem(g.about, IDOK));
+}
+
+/* ---- popups: the notice and the About dialog, in the window's look ---- */
+
+static HWND notices[3];
+static struct { wchar_t head[96], body[256]; } held[4];
+static int nheld;
+
+/* Whether the window really takes its whole monitor, and is neither maximized nor the desktop. */
+static BOOL full_screen(HWND front)
+{
+    DWORD owner = 0, shell = 0;
+    RECT r;
+    MONITORINFO mi = {sizeof mi, {0, 0, 0, 0}, {0, 0, 0, 0}, 0};
+    GetWindowThreadProcessId(front, &owner);
+    GetWindowThreadProcessId(GetShellWindow(), &shell);
+    return owner != shell && !IsZoomed(front) && GetWindowRect(front, &r) &&
+           GetMonitorInfoW(MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST), &mi) && r.left <= mi.rcMonitor.left &&
+           r.top <= mi.rcMonitor.top && r.right >= mi.rcMonitor.right && r.bottom >= mi.rcMonitor.bottom;
+}
+
+/* Not during a full-screen game, a presentation or quiet hours. XP has no way to ask. Windows may answer
+ * "busy" (2, or 7 for an app) with nothing full screen, so then the window in front is looked at. */
+static BOOL user_free(void)
+{
+    typedef HRESULT(WINAPI * Query)(int *);
+    Query query = (Query)(void *)GetProcAddress(GetModuleHandleW(L"shell32.dll"), "SHQueryUserNotificationState");
+    int state = 0;
+    if (!query || query(&state) != S_OK || state == 5 /* QUNS_ACCEPTS_NOTIFICATIONS */) return TRUE;
+    return (state == 2 || state == 7) && !full_screen(GetForegroundWindow());
+}
+static BOOL (*can_interrupt)(void) = user_free; /* tests/ui_test.c answers for it */
+
+/* Moves the rectangle so it stays on the screen under it. */
+static void keep_inside(RECT *r)
+{
+    RECT work;
+    MONITORINFO mi = {sizeof mi, {0, 0, 0, 0}, {0, 0, 0, 0}, 0};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    if (GetMonitorInfoW(MonitorFromRect(r, MONITOR_DEFAULTTONEAREST), &mi)) work = mi.rcWork;
+    int x = max(work.left, min(r->left, work.right - (r->right - r->left)));
+    int y = max(work.top, min(r->top, work.bottom - (r->bottom - r->top)));
+    OffsetRect(r, x - r->left, y - r->top);
+}
+
+static LRESULT CALLBACK popup_proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
+{
+    static POINT from;    /* one card is dragged at a time: where the press was, */
+    static RECT start;    /* where the card was then, */
+    static BOOL dragged;  /* and whether it moved */
+    BOOL is_notice = GetWindowLongW(w, GWL_EXSTYLE) & WS_EX_NOACTIVATE;
+    switch (m) {
+    case WM_ERASEBKGND: {
+        RECT r;
+        GetClientRect(w, &r);
+        fill((HDC)wp, &r, g.p->panel);
+        if (is_notice) round_rect((HDC)wp, &r, 1, NO_FILL, g.p->edge, S(1));
+        return 1;
+    }
+    case WM_CTLCOLORSTATIC: {
+        static HBRUSH panel;
+        static COLORREF made;
+        if (!panel || made != g.p->panel) {
+            if (panel) DeleteObject(panel);
+            panel = CreateSolidBrush(made = g.p->panel);
+        }
+        SetTextColor((HDC)wp, GetDlgCtrlID((HWND)lp) == 1000 ? g.p->ink : g.p->ink2);
+        SetBkColor((HDC)wp, g.p->panel);
+        return (LRESULT)panel;
+    }
+    case WM_DRAWITEM: draw_control((const DRAWITEMSTRUCT *)lp); return TRUE;
+    case WM_MOUSEACTIVATE:
+        if (is_notice) return MA_NOACTIVATE;
+        break;
+    case WM_LBUTTONDOWN:
+        if (!is_notice) break;
+        from.x = (short)LOWORD(lp), from.y = (short)HIWORD(lp);
+        ClientToScreen(w, &from);
+        GetWindowRect(w, &start);
+        dragged = FALSE;
+        SetCapture(w);
+        return 0;
+    case WM_MOUSEMOVE: {
+        if (GetCapture() != w) break;
+        POINT at = {(short)LOWORD(lp), (short)HIWORD(lp)};
+        ClientToScreen(w, &at);
+        int dx = at.x - from.x, dy = at.y - from.y;
+        if (!dragged && abs(dx) < GetSystemMetrics(SM_CXDRAG) && abs(dy) < GetSystemMetrics(SM_CYDRAG)) return 0;
+        dragged = TRUE;
+        RECT to = start;
+        OffsetRect(&to, dx, dy);
+        keep_inside(&to);
+        SetWindowPos(w, NULL, to.left, to.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        return 0;
+    }
+    case WM_LBUTTONUP: /* a click, not a drag, opens the window */
+        if (!is_notice || GetCapture() != w) return 0;
+        ReleaseCapture();
+        if (!dragged) show_window(), DestroyWindow(w);
+        return 0;
+    case WM_MOVING: /* the About dialog, dragged by its title bar */
+        keep_inside((RECT *)lp);
+        return TRUE;
+    case WM_TIMER: {
+        POINT pt;
+        RECT r;
+        GetCursorPos(&pt);
+        GetWindowRect(w, &r);
+        if (!PtInRect(&r, pt) && GetCapture() != w) DestroyWindow(w); /* it stays while pointed at or dragged */
+        return 0;
+    }
+    case WM_COMMAND: {
+        int id = LOWORD(wp);
+        if (id != IDOK && id != IDCANCEL && id != ID_NOTE_OK) return 0;
+        DestroyWindow(w);
+        return 0;
+    }
+    case WM_DESTROY:
+        if (w == g.about) g.about = NULL;
+        for (int i = 0; i < 3; i++)
+            if (notices[i] == w) notices[i] = NULL;
+        return 0;
+    }
+    return DefWindowProcW(w, m, wp, lp);
+}
+
+/* A heading, a text and one or two buttons (other may be NULL, so may primary). A notice never takes the
+ * focus; a dialog has a title bar, Esc closes it and Enter presses the filled button. Not shown yet. */
+static HWND popup(const wchar_t *caption, const wchar_t *head, const wchar_t *body, const wchar_t *primary, int primary_id,
+                  const wchar_t *other, int other_id, BOOL is_notice)
+{
+    static BOOL registered;
+    if (!registered) {
+        WNDCLASSW wc = {0};
+        wc.lpfnWndProc = popup_proc;
+        wc.hInstance = g.inst;
+        wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+        wc.hIcon = LoadIconW(g.inst, MAKEINTRESOURCEW(IDI_APP));
+        wc.lpszClassName = L"NexusPopup";
+        registered = RegisterClassW(&wc) != 0;
+    }
+    int w = S(is_notice ? 360 : 440), pad = S(16), tw = w - 2 * pad;
+    HDC dc = GetDC(g.wnd);
+    int hh = text_height(dc, head, tw, g.status_font), bh = text_height(dc, body, tw, g.body);
+    ReleaseDC(g.wnd, dc);
+    int y_body = pad + hh + S(8), y_buttons = y_body + bh + S(16), h = y_buttons + S(36) + pad;
+
+    DWORD style = is_notice ? WS_POPUP : WS_POPUP | WS_CAPTION | WS_SYSMENU;
+    DWORD ex = is_notice ? WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE : WS_EX_CONTROLPARENT | WS_EX_DLGMODALFRAME;
+    RECT r = {0, 0, w, h}, work, over;
+    AdjustWindowRectEx(&r, style, FALSE, ex);
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    HWND owner = !is_notice && IsWindowVisible(g.wnd) && !IsIconic(g.wnd) ? g.wnd : NULL;
+    int ww = r.right - r.left, wh = r.bottom - r.top, x, y;
+    if (is_notice) { /* bottom right above the taskbar, over the notices already there */
+        int bottom = work.bottom - S(12);
+        for (int i = 0; i < 3; i++)
+            if (notices[i] && GetWindowRect(notices[i], &over)) bottom = min(bottom, (int)over.top - S(8));
+        x = work.right - ww - S(12), y = max((int)work.top, bottom - wh);
+    } else { /* over the window, on its monitor */
+        MONITORINFO mi = {sizeof mi, {0, 0, 0, 0}, {0, 0, 0, 0}, 0};
+        over = work;
+        if (owner) {
+            GetWindowRect(owner, &over);
+            if (GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mi)) work = mi.rcWork;
+        }
+        x = max(work.left, min((over.left + over.right - ww) / 2, work.right - ww));
+        y = max(work.top, min((over.top + over.bottom - wh) / 2, work.bottom - wh));
+    }
+    HWND win = CreateWindowExW(ex, L"NexusPopup", caption, style, x, y, ww, wh, owner, NULL, g.inst, NULL);
+    HWND t = CreateWindowW(L"STATIC", head, WS_CHILD | WS_VISIBLE | SS_NOPREFIX, pad, pad, tw, hh, win,
+                           (HMENU)(INT_PTR)1000, g.inst, NULL);
+    SendMessageW(t, WM_SETFONT, (WPARAM)g.status_font, 0);
+    t = CreateWindowW(L"STATIC", body, WS_CHILD | WS_VISIBLE | SS_NOPREFIX, pad, y_body, tw, bh, win,
+                      (HMENU)(INT_PTR)1001, g.inst, NULL);
+    SendMessageW(t, WM_SETFONT, (WPARAM)g.body, 0);
+    int bx = is_notice ? pad : w - pad;
+    const wchar_t *label[] = {primary, other};
+    int ids[] = {primary_id, other_id};
+    for (int i = 0; i < 2; i++) {
+        if (!label[i]) continue;
+        dc = GetDC(g.wnd);
+        SIZE ts;
+        SelectObject(dc, g.button);
+        GetTextExtentPoint32W(dc, label[i], lstrlenW(label[i]), &ts);
+        ReleaseDC(g.wnd, dc);
+        int bw = max(S(92), (int)ts.cx + S(32));
+        HWND b = add_button_to(win, label[i], ids[i], i == 0 ? K_SEGMENT : K_OUTLINE);
+        if (!is_notice) bx -= bw;
+        MoveWindow(b, bx, y_buttons, bw, S(36), TRUE);
+        bx += is_notice ? bw + S(8) : -S(8);
+    }
+    HMODULE dwm = LoadLibraryW(L"dwmapi.dll"); /* the dialog's title bar, the notice's corners */
+    if (dwm) {
+        typedef HRESULT(WINAPI * SetAttr)(HWND, DWORD, LPCVOID, DWORD);
+        SetAttr set = (SetAttr)(void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
+        BOOL dark = g.p == &DARK;
+        int corner = 3; /* DWMWCP_ROUNDSMALL */
+        if (set) {
+            set(win, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
+            set(win, 35 /* DWMWA_CAPTION_COLOR */, &g.p->panel, sizeof g.p->panel);
+            if (is_notice) set(win, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &corner, sizeof corner);
+        }
+        FreeLibrary(dwm);
+    }
+    return win;
+}
+
+/* Shows the notices held back, as soon as the user can be interrupted. */
+static void notice_pump(void)
+{
+    while (nheld && can_interrupt()) {
+        int slot = 0;
+        while (slot < 3 && notices[slot]) slot++;
+        if (slot == 3) break;
+        wchar_t spoken[360];
+        _snwprintf(spoken, 360, L"%ls. %ls", held[0].head, held[0].body);
+        spoken[359] = 0;
+        notices[slot] = popup(spoken, held[0].head, held[0].body, NULL, 0, L"OK", ID_NOTE_OK, TRUE);
+        ShowWindow(notices[slot], SW_SHOWNOACTIVATE);
+        NotifyWinEvent(EVENT_SYSTEM_ALERT, notices[slot], OBJID_CLIENT, CHILDID_SELF); /* for screen readers */
+        SetTimer(notices[slot], 1, NOTICE_MS, NULL);
+        memmove(held, held + 1, (size_t)--nheld * sizeof held[0]);
+    }
+    if (nheld) SetTimer(g.wnd, TIMER_NOTICE, 60000, NULL);
+    else KillTimer(g.wnd, TIMER_NOTICE);
+}
+
+static void notice(const wchar_t *head, const wchar_t *body)
+{
+    if (nheld == 4) memmove(held, held + 1, (size_t)--nheld * sizeof held[0]);
+    lstrcpynW(held[nheld].head, head, 96);
+    lstrcpynW(held[nheld].body, body, 256);
+    nheld++;
+    notice_pump();
+}
+
+/* ---- menus: the tray's and the text fields', drawn as every Protagonist Labs tray menu ---- */
+
+typedef struct {
+    MSAAMENUINFO said; /* first, so screen readers can read a drawn item */
+    BOOL line;
+} Row;
+static Row rows[24];
+static int nrows;
+static struct { COLORREF back, border, text, hover, off, line; } menu_colors;
+static HBRUSH menu_brush;
+static BOOL menu_rounded;
+
+static void menu_add(HMENU m, UINT flags, UINT id, const wchar_t *s)
+{
+    if (nrows == (int)(sizeof rows / sizeof rows[0])) return;
+    Row *r = &rows[nrows++];
+    r->said.dwMSAASignature = MSAA_MENU_SIG;
+    r->said.cchWText = s ? (DWORD)wcslen(s) : 0;
+    r->said.pszWText = (LPWSTR)s;
+    r->line = s == NULL;
+    AppendMenuW(m, flags | MF_OWNERDRAW | (s ? 0 : MF_SEPARATOR), id, (LPCWSTR)r);
+}
+
+/* The menu follows Windows' mode, the taskbar's, read again each time it opens. */
+static HMENU menu_new(void)
+{
+    DWORD light = 0, n = sizeof light;
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", 0,
+                      KEY_READ, &k) == ERROR_SUCCESS) {
+        if (RegQueryValueExW(k, L"SystemUsesLightTheme", NULL, NULL, (BYTE *)&light, &n) != ERROR_SUCCESS) light = 1;
+        RegCloseKey(k);
+    } else light = 1; /* XP and 7 are light */
+    if (light) {
+        menu_colors.back = RGB(0xF7, 0xF8, 0xFA), menu_colors.border = RGB(0xD5, 0xDA, 0xE1);
+        menu_colors.text = RGB(0x1A, 0x1D, 0x23), menu_colors.hover = RGB(0xE3, 0xE8, 0xEF);
+        menu_colors.off = RGB(0x9A, 0xA2, 0xAE), menu_colors.line = RGB(0xDD, 0xE2, 0xE8);
+    } else {
+        menu_colors.back = RGB(0x1B, 0x20, 0x29), menu_colors.border = RGB(0x2C, 0x34, 0x40);
+        menu_colors.text = RGB(0xE8, 0xEE, 0xF6), menu_colors.hover = RGB(0x2E, 0x37, 0x47);
+        menu_colors.off = RGB(0x6B, 0x75, 0x84), menu_colors.line = RGB(0x2C, 0x34, 0x40);
+    }
+    nrows = 0;
+    menu_rounded = FALSE;
+    HMENU m = CreatePopupMenu();
+    if (menu_brush) DeleteObject(menu_brush);
+    MENUINFO mi = {sizeof mi, MIM_BACKGROUND, 0, 0, menu_brush = CreateSolidBrush(menu_colors.back), 0, 0};
+    SetMenuInfo(m, &mi);
+    return m;
+}
+
+static HFONT menu_font(void)
+{
+    static HFONT f;
+    if (!f) {
+        NONCLIENTMETRICSW nc;
+        nc.cbSize = sizeof nc;
+        if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof nc, &nc, 0)) f = CreateFontIndirectW(&nc.lfMenuFont);
+        else f = g.body;
+    }
+    return f;
+}
+
+static void menu_measure(MEASUREITEMSTRUCT *m)
+{
+    const Row *r = (const Row *)m->itemData;
+    if (r->line) {
+        m->itemWidth = 0, m->itemHeight = S(13);
+        return;
+    }
+    HDC dc = GetDC(g.wnd);
+    HGDIOBJ old = SelectObject(dc, menu_font());
+    SIZE s;
+    GetTextExtentPoint32W(dc, r->said.pszWText, (int)r->said.cchWText, &s);
+    SelectObject(dc, old);
+    ReleaseDC(g.wnd, dc);
+    m->itemWidth = s.cx + S(40), m->itemHeight = S(30);
+}
+
+static void menu_draw(const DRAWITEMSTRUCT *d)
+{
+    const Row *r = (const Row *)d->itemData;
+    RECT box = d->rcItem;
+    BOOL off = (d->itemState & (ODS_GRAYED | ODS_DISABLED)) != 0;
+    fill(d->hDC, &box, (d->itemState & ODS_SELECTED) && !off && !r->line ? menu_colors.hover : menu_colors.back);
+    if (r->line) {
+        RECT l = {box.left + S(12), (box.top + box.bottom) / 2, box.right - S(12), (box.top + box.bottom) / 2 + 1};
+        fill(d->hDC, &l, menu_colors.line);
+        return;
+    }
+    if (d->itemState & ODS_CHECKED) { /* a tick in the left gutter */
+        int cx = box.left + S(14), cy = (box.top + box.bottom) / 2;
+        HPEN pen = CreatePen(PS_SOLID, S(2), menu_colors.text);
+        HGDIOBJ old = SelectObject(d->hDC, pen);
+        MoveToEx(d->hDC, cx - S(4), cy, NULL);
+        LineTo(d->hDC, cx - S(1), cy + S(3));
+        LineTo(d->hDC, cx + S(5), cy - S(3));
+        SelectObject(d->hDC, old);
+        DeleteObject(pen);
+    }
+    box.left += S(28);
+    text(d->hDC, r->said.pszWText, box, menu_font(), off ? menu_colors.off : menu_colors.text, DT_SINGLELINE | DT_VCENTER);
+}
+
+/* The menu's own window, once it is up: Windows 11's small rounded corners and our border colour. */
+static void menu_window(HWND menu)
+{
+    if (menu_rounded) return;
+    menu_rounded = TRUE;
+    HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+    if (!dwm) return;
+    typedef HRESULT(WINAPI * SetAttr)(HWND, DWORD, LPCVOID, DWORD);
+    SetAttr set = (SetAttr)(void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
+    int corner = 3; /* DWMWCP_ROUNDSMALL */
+    if (set) {
+        set(menu, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &corner, sizeof corner);
+        set(menu, 34 /* DWMWA_BORDER_COLOR */, &menu_colors.border, sizeof menu_colors.border);
+    }
+    FreeLibrary(dwm);
+}
+
+/* The text fields' right-click menu; a password is never cut or copied. */
+static HMENU edit_menu(HWND e)
+{
+    DWORD from = 0, to = 0;
+    SendMessageW(e, EM_GETSEL, (WPARAM)&from, (LPARAM)&to);
+    UINT some = from != to ? 0 : MF_GRAYED;
+    UINT copy = GetWindowLongW(e, GWL_STYLE) & ES_PASSWORD ? MF_GRAYED : some;
+    HMENU m = menu_new();
+    menu_add(m, SendMessageW(e, EM_CANUNDO, 0, 0) ? 0 : MF_GRAYED, WM_UNDO, L"Undo");
+    menu_add(m, 0, 0, NULL);
+    menu_add(m, copy, WM_CUT, L"Cut");
+    menu_add(m, copy, WM_COPY, L"Copy");
+    menu_add(m, IsClipboardFormatAvailable(CF_UNICODETEXT) ? 0 : MF_GRAYED, WM_PASTE, L"Paste");
+    menu_add(m, some, WM_CLEAR, L"Delete");
+    menu_add(m, 0, 0, NULL);
+    menu_add(m, GetWindowTextLengthW(e) ? 0 : MF_GRAYED, EM_SETSEL, L"Select all");
+    return m;
+}
+
+static LRESULT CALLBACK edit_proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
+{
+    if (m == WM_CONTEXTMENU) {
+        POINT pt = {(short)LOWORD(lp), (short)HIWORD(lp)};
+        if (lp == -1) { /* the menu key, Shift+F10 */
+            RECT r;
+            GetWindowRect(w, &r);
+            pt.x = r.left, pt.y = r.bottom;
+        }
+        SetFocus(w);
+        HMENU menu = edit_menu(w);
+        UINT id = (UINT)TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD, pt.x, pt.y, 0, g.wnd, NULL);
+        DestroyMenu(menu);
+        if (id) SendMessageW(w, id, 0, id == EM_SETSEL ? -1 : 0);
+        return 0;
+    }
+    return CallWindowProcW(g.edit_proc, w, m, wp, lp);
 }
 
 /* ---- tray and window ---- */
@@ -2521,34 +3002,44 @@ static void tray_add(void)
     Shell_NotifyIconW(NIM_ADD, &g.tray);
 }
 
-static void tray_menu(void)
+static HMENU tray_build(void)
 {
-    POINT pt;
-    HMENU m = CreatePopupMenu();
-    wchar_t head[128], wake_label[MAX_PEERS][80];
+    static wchar_t head[128], wake_label[MAX_PEERS][80];
+    HMENU m = menu_new();
     _snwprintf(head, 128, L"Nexus " WIDEN(NEXUS_VERSION) L"  \x00b7  %ls", g.line);
     head[127] = 0;
-    AppendMenuW(m, MF_STRING | MF_GRAYED, 0, head);
-    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(m, MF_STRING, ID_TRAY_OPEN, L"Open Nexus");
+    menu_add(m, MF_GRAYED, 0, head);
+    menu_add(m, 0, 0, NULL);
+    menu_add(m, 0, ID_TRAY_OPEN, L"Open Nexus");
     if (g.cfg.role == ROLE_MAIN) {
-        AppendMenuW(m, MF_STRING | (first_connected() >= 0 ? 0 : MF_GRAYED), ID_TRAY_SEND,
-                    g.remote ? L"Bring input back" : L"Send input across");
-        AppendMenuW(m, MF_STRING | (g.cfg.paused ? MF_CHECKED : 0), ID_TRAY_PAUSE, L"Pause crossing");
+        menu_add(m, first_connected() >= 0 ? 0 : MF_GRAYED, ID_TRAY_SEND,
+                 g.remote ? L"Bring input back" : L"Send input across");
         for (int i = 0; i < MAX_PEERS; i++)
             if (g.peer[i].addr[0] && !up(i) && has_mac(i)) {
                 _snwprintf(wake_label[i], 80, L"Wake %ls", name_of(i));
                 wake_label[i][79] = 0;
-                AppendMenuW(m, MF_STRING, ID_TRAY_WAKE0 + i, wake_label[i]);
+                menu_add(m, 0, ID_TRAY_WAKE0 + i, wake_label[i]);
             }
     }
-    if (files_progress() >= 0) AppendMenuW(m, MF_STRING, ID_TRAY_CANCEL, L"Cancel the file copy");
-    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(m, MF_STRING, ID_TRAY_LOGS, L"Open log folder");
-    AppendMenuW(m, MF_STRING, ID_TRAY_ABOUT, L"About Nexus");
-    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(m, MF_STRING, ID_TRAY_QUIT, L"Quit");
-    SetMenuDefaultItem(m, ID_TRAY_OPEN, FALSE);
+    if (files_progress() >= 0) menu_add(m, 0, ID_TRAY_CANCEL, L"Cancel the file copy");
+    menu_add(m, 0, 0, NULL);
+    if (g.cfg.role == ROLE_MAIN) {
+        menu_add(m, g.cfg.paused ? MF_CHECKED : 0, ID_TRAY_PAUSE, L"Pause crossing");
+        menu_add(m, 0, 0, NULL);
+    }
+    menu_add(m, 0, ID_TRAY_LOGS, L"Open log folder");
+    if (offer_label()) menu_add(m, 0, ID_UPDATE, offer_label());
+    menu_add(m, 0, 0, NULL);
+    menu_add(m, 0, ID_TRAY_ABOUT, L"About Nexus");
+    menu_add(m, 0, 0, NULL);
+    menu_add(m, 0, ID_TRAY_QUIT, L"Quit");
+    return m;
+}
+
+static void tray_menu(void)
+{
+    POINT pt;
+    HMENU m = tray_build();
     GetCursorPos(&pt);
     SetForegroundWindow(g.wnd); /* so the menu closes when clicking elsewhere */
     TrackPopupMenu(m, TPM_RIGHTBUTTON, pt.x, pt.y, 0, g.wnd, NULL);
@@ -2747,46 +3238,53 @@ static void audio_out(const unsigned char *msg, int len)
 
 static BOOL is_main_pc(void) { return g.cfg.role == ROLE_MAIN; }
 
-/* Main PC, on connecting: a controlled PC with an older Nexus gets this PC's own installer. */
+/* Main PC, on connecting: says when a controlled PC is behind. Nothing is sent or installed until the user
+ * presses the button (offer_label). */
 static void update_peer(int pc)
 {
-    wchar_t path[MAX_PATH];
     const Peer *p = &g.peer[pc];
-    if (g.store) { /* it downloads no installers, so it has none to send */
-        if (p->version[0] && version_cmp(p->version, NEXUS_VERSION) < 0)
-            _snwprintf(g.update_note, 256, L"%ls runs Nexus %hs. Update it there to Nexus " WIDEN(NEXUS_VERSION) L".",
-                       name_of(pc), p->version);
-        g.update_note[255] = 0;
-        return;
-    }
+    g.pushed &= ~(1 << pc);
     if (!p->version[0])
         _snwprintf(g.update_note, 256, L"%ls runs a Nexus too old to be updated from here. Install "
                                        L"Nexus " WIDEN(NEXUS_VERSION) L" there by hand once.", name_of(pc));
-    else if (version_cmp(p->version, NEXUS_VERSION) < 0 && update_installer(NEXUS_VERSION, path) &&
-             update_push(NEXUS_VERSION, net_send, pc))
-        _snwprintf(g.update_note, 256, L"Updating %ls to Nexus " WIDEN(NEXUS_VERSION) L"\x2026", name_of(pc));
-    /* ponytail: one push at a time; a PC that finds it busy gets the update on its next connection */
+    else if (version_cmp(p->version, NEXUS_VERSION) < 0)
+        _snwprintf(g.update_note, 256, g.store ? L"%ls runs Nexus %hs. Update it there to Nexus " WIDEN(NEXUS_VERSION) L"."
+                                               : L"%ls runs Nexus %hs, older than this PC.", name_of(pc), p->version);
     g.update_note[255] = 0;
 }
 
-/* The sidebar button: a controlled PC that is behind first, then this PC (its installer restarts Nexus,
- * and the other PCs get the new version when they reconnect). */
+/* The sidebar's bar or line, and the tray entry: the controlled PCs that are behind first, one at a
+ * time, then this PC (its installer restarts Nexus). */
 static void install_update(void)
 {
     wchar_t path[MAX_PATH];
-    if (!update_installer(g.update_version, path)) return;
-    g.installing = TRUE;
-    for (int i = 0; i < MAX_PEERS; i++) {
-        const Peer *p = &g.peer[i];
-        if (p->addr[0] && up(i) && p->version[0] && version_cmp(p->version, g.update_version) < 0 &&
-            update_push(g.update_version, net_send, i)) {
-            _snwprintf(g.update_note, 256, L"Sending Nexus %hs to %ls first\x2026", g.update_version, name_of(i));
+    if (!g.offer.version[0]) return;
+    g.kept = FALSE;
+    for (int i = 0; i < MAX_PEERS; i++)
+        if (behind(i) && update_push(&g.offer, net_send, i)) {
+            g.installing = TRUE;
+            g.pushed |= 1 << i;
+            _snwprintf(g.update_note, 256, L"Sending Nexus %hs to %ls\x2026", g.offer.version, name_of(i));
             g.update_note[255] = 0;
             refresh();
             return;
         }
+    g.installing = FALSE;
+    SetTimer(g.wnd, TIMER_AGAIN, AGAIN_MS, NULL); /* declined over there: it stays offered */
+    if (version_cmp(g.offer.version, NEXUS_VERSION) > 0) {
+        /* checked again right before it runs, and held so nothing can swap it meanwhile */
+        HANDLE held_file = update_open(&g.offer, path);
+        if (held_file == INVALID_HANDLE_VALUE) {
+            g.offer.version[0] = 0;
+            lstrcpynW(g.update_note, L"The downloaded update was not the published file, so it was not run. "
+                                     L"Downloading it again.", 256);
+            update_check_again();
+        } else {
+            g.installing = TRUE; /* until the installer closes this Nexus, or WM_UPDATE_KEPT */
+            update_run(g.wnd, path);
+            CloseHandle(held_file);
+        }
     }
-    update_run(path);
     refresh();
 }
 
@@ -2991,6 +3489,10 @@ static LRESULT CALLBACK wnd_proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         g.site = add_button(L"Nexus on GitHub", ID_SITE, K_LINK);
         for (int i = 0; i < MAX_FOUND; i++) g.found_btn[i] = add_button(L"", ID_FOUND0 + i, K_LINK);
         g.update = add_button(L"", ID_UPDATE, K_LINK);
+        g.bar_title = CreateWindowW(L"STATIC", L"", WS_CHILD | SS_OWNERDRAW, 0, 0, 0, 0, w, (HMENU)ID_BAR_TITLE, g.inst, NULL);
+        g.bar_note = CreateWindowW(L"STATIC", L"", WS_CHILD | SS_OWNERDRAW, 0, 0, 0, 0, w, (HMENU)ID_BAR_NOTE, g.inst, NULL);
+        g.bar_install = add_button(L"Install and restart", ID_BAR_INSTALL, K_SEGMENT);
+        g.bar_later = add_button(L"Later", ID_BAR_LATER, K_LINK);
         g.quit = add_button(L"Quit Nexus", ID_QUIT, K_OUTLINE);
         for (int i = 0; i < 4; i++) g.res[i] = add_button(L"", ID_RES0 + i, K_SEGMENT);
         g.pause = add_button(L"", ID_PAUSE, K_TOGGLE);
@@ -3090,8 +3592,16 @@ static LRESULT CALLBACK wnd_proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_DRAWITEM:
-        draw_control((const DRAWITEMSTRUCT *)lp);
+        if (((const DRAWITEMSTRUCT *)lp)->CtlType == ODT_MENU) menu_draw((const DRAWITEMSTRUCT *)lp);
+        else draw_control((const DRAWITEMSTRUCT *)lp);
         return TRUE;
+    case WM_MEASUREITEM:
+        if (((MEASUREITEMSTRUCT *)lp)->CtlType != ODT_MENU) break;
+        menu_measure((MEASUREITEMSTRUCT *)lp);
+        return TRUE;
+    case WM_ENTERIDLE:
+        if (wp == MSGF_MENU) menu_window((HWND)lp);
+        return 0;
     case WM_CTLCOLOREDIT:
         SetTextColor((HDC)wp, g.p->ink);
         SetBkColor((HDC)wp, g.p->well);
@@ -3131,7 +3641,8 @@ static LRESULT CALLBACK wnd_proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         else if (id == ID_TRAY_OPEN) show_window();
         else if (id == ID_SITE) ShellExecuteW(NULL, L"open", SITE_URL, NULL, NULL, SW_SHOWNORMAL);
         else if (id == ID_PIZZA) ShellExecuteW(NULL, L"open", PIZZA_URL, NULL, NULL, SW_SHOWNORMAL);
-        else if (id == ID_UPDATE) install_update();
+        else if (id == ID_UPDATE || id == ID_BAR_INSTALL) install_update();
+        else if (id == ID_BAR_LATER) lstrcpynA(g.later, g.offer.version, 16), g.kept = FALSE, refresh();
         else if (id >= ID_FOUND0 && id <= ID_FOUND3 && g.found[id - ID_FOUND0].ip[0]) {
             wchar_t ip[16];
             MultiByteToWideChar(CP_ACP, 0, g.found[id - ID_FOUND0].ip, -1, ip, 16);
@@ -3149,6 +3660,8 @@ static LRESULT CALLBACK wnd_proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         return 0;
     case WM_TIMER:
         if (wp == TIMER_BEAT) return beat(), 0;
+        if (wp == TIMER_NOTICE) return notice_pump(), 0;
+        if (wp == TIMER_AGAIN) return KillTimer(w, TIMER_AGAIN), g.pushed = 0, refresh(), 0;
         if (wp == TIMER_NUDGE) {
             if (!g.nudged) g.nudged = TRUE, SetTimer(w, TIMER_NUDGE, 10000, NULL);
             if (g.hover != g.pizza) g.nudge_at = GetTickCount() | 1, SetTimer(w, TIMER_NUDGE_FRAME, 16, NULL);
@@ -3213,29 +3726,40 @@ static LRESULT CALLBACK wnd_proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
             if (n) net_send(g.target, msg, n);
         }
         return 0;
-    case WM_UPDATE_READY:
-        lstrcpynA(g.update_version, (const char *)lp, 16);
+    case WM_UPDATE_READY: { /* said by the bar and the tray menu, never by a popup */
+        g.offer = *(const Installer *)lp;
         free((void *)lp);
-        refresh();
-        return 0;
-    case WM_UPDATE_PUSHED: {
-        const wchar_t *name = name_of((int)lp);
-        if (wp) _snwprintf(g.update_note, 256, L"%ls got the update and installs it now. On Windows Vista or later, "
-                                               L"confirm the Windows prompt on its own screen.", name);
-        else _snwprintf(g.update_note, 256, L"Sending the update to %ls did not finish; it is tried again on the "
-                                            L"next connection.", name);
-        g.update_note[255] = 0;
-        if (g.installing) {
-            wchar_t path[MAX_PATH];
-            if (update_installer(g.update_version, path)) update_run(path);
-            else g.installing = FALSE;
+        static char seen[16];
+        if (strcmp(seen, g.offer.version)) {
+            lstrcpynA(seen, g.offer.version, 16);
+            g.kept = FALSE;
+            log_line("update: Nexus %s is downloaded and checked", g.offer.version);
         }
         refresh();
         return 0;
     }
+    case WM_UPDATE_PUSHED: {
+        const wchar_t *name = name_of((int)lp);
+        if (wp) _snwprintf(g.update_note, 256, L"%ls got the update and installs it now. On Windows Vista or later, "
+                                               L"confirm the Windows prompt on its own screen.", name);
+        else _snwprintf(g.update_note, 256, L"Sending the update to %ls did not finish; it is offered again on the "
+                                            L"next connection.", name);
+        g.update_note[255] = 0;
+        if (g.installing) install_update(); /* the next PC, then this one */
+        else refresh();
+        return 0;
+    }
     case WM_UPDATE_RUN:
-        update_run((const wchar_t *)lp);
+        update_run(w, (const wchar_t *)lp);
         free((void *)lp);
+        return 0;
+    case WM_UPDATE_KEPT:
+        g.installing = FALSE;
+        g.kept = g.cfg.role == ROLE_MAIN;
+        /* the main PC says it in the bar; a controlled PC has no offer of its own, so on its page */
+        lstrcpynW(g.update_note, g.kept ? L"" : L"Update not installed. Nexus keeps running; the main PC can send it again.",
+                  256);
+        refresh();
         return 0;
     case WM_FILES_NOTE:
         lstrcpynW(g.files_note, (const wchar_t *)lp, 256);
@@ -3771,6 +4295,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
             SetFocus(g.tile[tile]);
             continue;
         }
+        if (g.about && IsDialogMessageW(g.about, &msg)) continue;
         if (IsDialogMessageW(g.wnd, &msg)) {
             if (msg.message == WM_KEYDOWN && msg.wParam == VK_TAB) scroll_into_view(GetFocus());
             continue;

@@ -26,6 +26,11 @@ gcc %CFLAGS% -Wall -Wextra tests\link_test.c src\link.c build\tweetnacl.o -o bui
 build\link_test.exe || exit /b 1
 gcc %CFLAGS% -Wall -Wextra tests\edge_test.c -o build\edge_test.exe %LIBS% || exit /b 1
 build\edge_test.exe || exit /b 1
+gcc %CFLAGS% -Wall -Wextra -DUPDATE_TEST tests\feed_test.c -o build\feed_test.exe %LIBS% || exit /b 1
+build\feed_test.exe || exit /b 1
+gcc %CFLAGS% -Wall -Wextra tests\ui_test.c src\link.c src\input.c src\audio.c src\files.c src\update.c src\log.c build\tweetnacl.o build\nexus.res ^
+    -o build\ui_test.exe %LIBS% || exit /b 1
+build\ui_test.exe || exit /b 1
 
 python tools\check_xp_imports.py build\nexus.exe || exit /b 1
 

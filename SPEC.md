@@ -18,7 +18,7 @@ A **main** PC (it has the physical keyboard and mouse, Win7–11) controls one o
 | Interface | A hand-drawn Win32 window with Beamer's look (Vernier palette, Hanken Grotesk), and a tray icon | Beamer's Qt does not run on XP; one code base for XP, 7 and 10/11 |
 | Installer | NSIS 3, one `Nexus-Setup-x.y.z.exe` | NSIS supports XP, Inno Setup 6 does not |
 | Repo | github.com/limburatorul/nexus, public, GPL-3.0 | We take Beamer's design (GPL-3) |
-| Auto-update | The main PC checks GitHub Releases and installs silently; **a controlled PC gets the update from the main PC**, over the encrypted link | XP has no TLS 1.2, so it cannot talk to GitHub directly |
+| Auto-update | The main PC checks GitHub Releases, downloads by itself and installs when asked; **a controlled PC gets the update from the main PC**, over the encrypted link | XP has no TLS 1.2, so it cannot talk to GitHub directly |
 
 ## How it works
 **Main (server):** `WH_MOUSE_LL` + `WH_KEYBOARD_LL` hooks (there since Win2000).
@@ -192,11 +192,12 @@ length, the first half or the second half (`span` in `nexus.ini`); the rest hold
 4. **M3** ✅ Sound (WASAPI on Vista+, Stereo Mix on XP). Tested on Win11: capture with `fake_main audio`, playback with `fake_controlled 3 tone`. **Stereo Mix on XP not tested.**
 5. **M4** ✅ File transfer by copy and paste (tested on Win11 both ways, including refusing a `..\` path, with `fake_main files`).
 6. **M5** ✅ Auto-update (`src/update.c`): the main PC checks `releases/latest` a minute after starting and then every
-   6 hours, downloads `Nexus-Setup-X.Y.Z.exe` into `%APPDATA%\ProtagonistLabs\Nexus\updates` and shows "Install Nexus
-   X.Y.Z" in the sidebar. A click first sends the installer to the controlled PC (if it is behind), then runs it here
-   with `/S`; the installer closes Nexus and starts it again. A controlled PC that connects later with an older version
-   gets the main PC's installer automatically (`UPDATE_BEGIN 17` [size u32][version], `UPDATE_DATA 18`,
-   `UPDATE_END 19`). The controlled PC runs only a version newer than its own, and only a complete file that starts
+   6 hours, downloads `Nexus-Setup-X.Y.Z.exe` into `%TEMP%\ProtagonistLabs\Nexus`, keeps it only when size and SHA-256
+   match the release (checked again before every use), shows a bar at the bottom of the sidebar (never a popup) and "Install Nexus X.Y.Z" in
+   the tray menu. A click first sends the installer to each controlled PC that is behind, then runs it here with `/S`;
+   the installer closes Nexus and starts it again. Nothing is sent or installed without that click: a controlled PC
+   that connects later with an older version is offered "Update the other PC" (`UPDATE_BEGIN 17` [size u32][version],
+   `UPDATE_DATA 18`, `UPDATE_END 19`). The controlled PC runs only a version newer than its own, and only a complete file that starts
    with `MZ`. HELLO now carries the version too. Releases are made by `.github/workflows/release.yml` on a `vX.Y.Z`
    tag. On Vista+, the installer asks for UAC confirmation on that PC's screen; on XP (an administrator account) it is
    silent. Tested on Win11: receiving and running (`fake_main update`) and a real download of the v0.2.0 release from
